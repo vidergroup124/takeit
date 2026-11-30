@@ -3460,11 +3460,19 @@ function renderAdminOrdersTable() {
       if (!ord) return;
       ord.status = sel.value;
       ord.statusLabel = sel.value;
+      ord.updatedAtMs = Date.now();
       saveStateLocally();
       await saveOrderToCloud(ord);
+      const bkSyncResult = await syncConsoleBookingsFromOrder(ord);
       await sendOrderToGoogleSheet(ord, 'sync_order');
       renderAdminStats();
-      showToast(`✅ อัปเดตสถานะออเดอร์ ${id} เป็น "${sel.value}" แล้ว`);
+      if (bkSyncResult === 'activated') {
+        showToast(`✅ อัปเดตสถานะเป็น "${sel.value}" และลงคิวจองในปฏิทินเรียบร้อยแล้ว!`);
+      } else if (bkSyncResult === 'deactivated') {
+        showToast(`✅ อัปเดตสถานะเป็น "${sel.value}" และปลดคิวจองออกจากปฏิทินแล้ว`);
+      } else {
+        showToast(`✅ อัปเดตสถานะออเดอร์ ${id} เป็น "${sel.value}" แล้ว`);
+      }
     });
   });
 
@@ -4125,7 +4133,7 @@ document.addEventListener('DOMContentLoaded', () => {
       statusLabel: 'รอตรวจสอบสลิป'
     };
 
-    // Reduce product stock, create ESP32 Session, or record Calendar Booking for daily console rentals
+    // Reduce product stock & create ESP32 Session (daily console calendar booking waits for Admin slip approval)
     for (const item of newOrder.items) {
       const p = state.products.find((prod) => prod.id === item.productId);
       if (p && !item.isAdvanceBooking && p.stock >= item.qty) {
@@ -4134,29 +4142,6 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       if (item.mode === 'home_install') {
         await createOrUpdateEsp32SessionFromOrder(newOrder, item);
-      }
-      if (item.mode === 'console_daily' && item.rentStartDate) {
-        const endInclusive = addDaysToDateStr(item.rentStartDate, Math.max(0, Number(item.rentDays || 1) - 1));
-        const bkNow = Date.now();
-        const newBk = {
-          id: `BK-${orderId}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
-          productId: item.productId,
-          consoleName: item.name,
-          platform: item.platform || '',
-          startDate: item.rentStartDate,
-          endDate: endInclusive,
-          type: 'booked',
-          customerName: newOrder.customer?.name || '',
-          customerPhone: newOrder.customer?.phone || '',
-          note: `${item.isAdvanceBooking ? '[จองล่วงหน้า] ' : ''}${item.isPromo ? (item.promoLabel || `โปร ${item.rentDays} วัน`) : `${item.rentDays} วัน`} (ออเดอร์ ${orderId})`,
-          orderId,
-          isDeleted: false,
-          createdAtMs: bkNow,
-          updatedAtMs: bkNow
-        };
-        if (!Array.isArray(state.consoleBookings)) state.consoleBookings = [];
-        state.consoleBookings.push(newBk);
-        await saveConsoleBookingToCloud(newBk);
       }
     }
 
@@ -4284,6 +4269,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // 1. Restore product stock if requested and not already restored
     if (restoreStock && !ord.stockRestored) {
       for (const item of (ord.items || [])) {
+        if (item.isAdvanceBooking) continue;
         const prod = state.products.find((p) => p.id === item.productId);
         if (prod) {
           prod.stock = Number(prod.stock || 0) + Number(item.qty || 1);
@@ -4312,6 +4298,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // 3. Persist to LocalStorage, Firebase Firestore, and delete from Google Sheets
     saveStateLocally();
     await saveOrderToCloud(ord);
+    await syncConsoleBookingsFromOrder(ord);
     await deleteOrderFromGoogleSheet(orderId, reason);
 
     document.getElementById('dialog-delete-order')?.close();
@@ -7497,6 +7484,84 @@ async function deleteConsoleBookingFromCloud(bookingId, deletedAtMs = Date.now()
       console.warn('Firestore delete console booking warning:', err);
     }
   }
+}
+
+const CALENDAR_ACTIVE_ORDER_STATUSES = new Set([
+  'ชำระเงินแล้ว / กำลังจัดส่ง',
+  'กำลังเช่าเครื่องเกม',
+  'กำลังเช่าแผ่นเกม',
+  'สำเร็จเรียบร้อย'
+]);
+
+async function syncConsoleBookingsFromOrder(order) {
+  if (!order || !order.id) return 'none';
+  const dailyItems = (order.items || []).filter((item) => item && item.mode === 'console_daily' && item.rentStartDate);
+  if (dailyItems.length === 0) return 'none';
+
+  if (!Array.isArray(state.consoleBookings)) state.consoleBookings = [];
+  const isApproved = !order.isDeletedByAdmin && !order.permanentlyErased && CALENDAR_ACTIVE_ORDER_STATUSES.has(order.status);
+  const nowMs = Date.now();
+
+  if (isApproved) {
+    const bookingType = order.status === 'กำลังเช่าเครื่องเกม' ? 'in_use' : 'booked';
+    for (let idx = 0; idx < dailyItems.length; idx++) {
+      const item = dailyItems[idx];
+      const bkId = `BK-${order.id}-${idx + 1}`;
+      const endInclusive = addDaysToDateStr(item.rentStartDate, Math.max(0, Number(item.rentDays || 1) - 1));
+      const existingIdx = state.consoleBookings.findIndex((b) => b.id === bkId || (b.orderId === order.id && b.productId === item.productId && b.startDate === item.rentStartDate));
+      const existing = existingIdx > -1 ? state.consoleBookings[existingIdx] : null;
+      const bkObj = {
+        id: existing?.id || bkId,
+        productId: item.productId,
+        consoleName: item.name,
+        platform: item.platform || '',
+        startDate: item.rentStartDate,
+        endDate: endInclusive,
+        type: bookingType,
+        customerName: order.customer?.name || '',
+        customerPhone: order.customer?.phone || '',
+        note: `${item.isAdvanceBooking ? '[จองล่วงหน้า] ' : ''}${item.isPromo ? (item.promoLabel || `โปร ${item.rentDays} วัน`) : `${item.rentDays} วัน`} (ออเดอร์ ${order.id})`,
+        orderId: order.id,
+        isDeleted: false,
+        createdAtMs: existing?.createdAtMs || nowMs,
+        updatedAtMs: nowMs
+      };
+      if (existingIdx > -1) {
+        state.consoleBookings[existingIdx] = bkObj;
+      } else {
+        state.consoleBookings.push(bkObj);
+      }
+      await saveConsoleBookingToCloud(bkObj);
+    }
+    saveStateLocally();
+    updateCalendarBadgeCount();
+    renderAdminCalendarTab();
+    if (document.getElementById('dialog-console-calendar')?.open) {
+      renderConsoleCalendarModal();
+    }
+    return 'activated';
+  }
+
+  let removedAny = false;
+  for (const bk of state.consoleBookings) {
+    if (bk && bk.orderId === order.id && !bk.isDeleted) {
+      bk.isDeleted = true;
+      bk.deletedAtMs = nowMs;
+      bk.updatedAtMs = nowMs;
+      await deleteConsoleBookingFromCloud(bk.id, nowMs);
+      removedAny = true;
+    }
+  }
+  if (removedAny) {
+    saveStateLocally();
+    updateCalendarBadgeCount();
+    renderAdminCalendarTab();
+    if (document.getElementById('dialog-console-calendar')?.open) {
+      renderConsoleCalendarModal();
+    }
+    return 'deactivated';
+  }
+  return 'none';
 }
 
 function buildCalendarMonthHtml(productId, year, month, options = {}) {
