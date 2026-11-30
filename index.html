@@ -1929,14 +1929,15 @@
 
       <div class="form-grid-2">
         <div class="field">
-          <label for="booking-start-date">วันเริ่มติดคิว / วันเริ่มเช่า *</label>
+          <label for="booking-start-date">วันเริ่มเช่า / รับเครื่อง (นับเป็นวันแรก) *</label>
           <input type="date" id="booking-start-date" required>
         </div>
         <div class="field">
-          <label for="booking-end-date">วันสิ้นสุด / วันคืนเครื่อง *</label>
+          <label for="booking-end-date">วันสุดท้ายที่เล่นเครื่อง (วันถัดไปคืนเครื่องและขึ้นว่าง) *</label>
           <input type="date" id="booking-end-date" required>
         </div>
       </div>
+      <div id="booking-return-preview" style="font-size:0.8rem; color:#6ee7b7; background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.3); border-radius:6px; padding:0.45rem 0.65rem; margin-block-end:0.85rem;"></div>
 
       <div class="field">
         <label for="booking-type-select">ประเภทสถานะคิว *</label>
@@ -1975,7 +1976,7 @@
 
   <!-- HEIC/HEIF image decoder for Apple iPhone photos in Chrome & other browsers -->
   <script src="https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js" defer></script>
-  <script src="app.js?v=20261130-calendar-16" defer></script>
+  <script src="app.js?v=20261130-calendar-17" defer></script>
 </body>
 
 </html>

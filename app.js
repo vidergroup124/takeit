@@ -1783,15 +1783,25 @@ function getCategoryLabel(cat) {
 }
 
 function addDaysToDateStr(dateStr, days) {
-  const d = dateStr ? new Date(dateStr) : new Date();
-  d.setDate(d.getDate() + Number(days || 1));
-  return d.toISOString().slice(0, 10);
+  const offset = Number(days ?? 0);
+  const parts = String(dateStr || '').split('-').map(Number);
+  const d = (parts.length === 3 && parts[0] > 2000 && parts[1] >= 1 && parts[2] >= 1)
+    ? new Date(parts[0], parts[1] - 1, parts[2])
+    : new Date();
+  d.setDate(d.getDate() + (Number.isNaN(offset) ? 0 : offset));
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
 }
 
 function formatThaiDate(dateStr) {
   if (!dateStr) return '-';
   try {
-    const d = new Date(dateStr);
+    const parts = String(dateStr).split('-').map(Number);
+    const d = (parts.length === 3 && parts[0] > 2000 && parts[1] >= 1 && parts[2] >= 1)
+      ? new Date(parts[0], parts[1] - 1, parts[2])
+      : new Date(dateStr);
     return d.toLocaleDateString('th-TH', { year: 'numeric', month: 'short', day: 'numeric' });
   } catch (e) {
     return dateStr;
@@ -2762,7 +2772,7 @@ function updateRentalCalculatorBreakdown() {
       } else {
         statusBox.innerHTML = `
           <div class="booking-status-banner is-free">
-            <span>✅ ช่วงวันที่ <strong>${formatThaiDate(startDate)} – ${formatThaiDate(endInclusive)}</strong> (${days} วัน) <strong>ว่างพร้อมจอง!</strong> ไม่มีติดจองจากลูกค้าท่านอื่น</span>
+            <span>✅ <strong>ว่างพร้อมจอง!</strong> นับวันรับเครื่องเป็นวันแรก: เล่นได้ <strong>${formatThaiDate(startDate)} – ${formatThaiDate(endInclusive)}</strong> (${days} วัน) • คืนเครื่อง <strong>${formatThaiDate(returnDate)}</strong></span>
           </div>
         `;
         if (submitBtn) submitBtn.disabled = false;
@@ -2781,7 +2791,7 @@ function updateRentalCalculatorBreakdown() {
     if (shipEl) {
       shipEl.textContent = shipFee === 0 ? 'ส่งฟรี! (฿0)' : `${formatTHB(shipFee)} (คิดครั้งเดียว ไม่บวกเพิ่มตามจำนวนชิ้น)`;
     }
-    document.getElementById('calc-return-date-display').textContent = `${formatThaiDate(returnDate)} (เริ่ม ${formatThaiDate(startDate)})`;
+    document.getElementById('calc-return-date-display').textContent = `${formatThaiDate(returnDate)} (เล่นได้ถึง ${formatThaiDate(endInclusive)} • นับ ${formatThaiDate(startDate)} เป็นวันแรก)`;
     document.getElementById('calc-total-display').textContent = formatTHB(total);
     return;
   }
@@ -2792,6 +2802,7 @@ function updateRentalCalculatorBreakdown() {
   const rentFee = Number(product.rentPricePerDay || 0) * days * qty;
   const depositFee = Number(product.rentDeposit || 0) * qty;
   const total = rentFee + depositFee + shipFee;
+  const discEndInclusive = addDaysToDateStr(startDate, Math.max(0, days - 1));
 
   document.getElementById('calc-rate-display').textContent = `${formatTHB(product.rentPricePerDay)} / วัน`;
   document.getElementById('calc-days-display').textContent = `${days} วัน × ${qty} แผ่น`;
@@ -2801,7 +2812,7 @@ function updateRentalCalculatorBreakdown() {
   if (shipEl) {
     shipEl.textContent = shipFee === 0 ? 'ส่งฟรี! (฿0)' : `${formatTHB(shipFee)} (คิดครั้งเดียว ไม่บวกเพิ่มตามจำนวนชิ้น)`;
   }
-  document.getElementById('calc-return-date-display').textContent = `${formatThaiDate(returnDate)} (เริ่ม ${formatThaiDate(startDate)})`;
+  document.getElementById('calc-return-date-display').textContent = `${formatThaiDate(returnDate)} (เช่าเล่น ${formatThaiDate(startDate)} – ${formatThaiDate(discEndInclusive)})`;
   document.getElementById('calc-total-display').textContent = formatTHB(total);
 }
 
@@ -2932,6 +2943,7 @@ function addToCartConsoleDaily(productId, rentDays, rentStartDate, qty, isAdvanc
   }
 
   const calc = calculateConsoleDailyRentPrice(product, safeDays);
+  const rentLastPlayDate = addDaysToDateStr(rentStartDate, Math.max(0, safeDays - 1));
   const rentEndDate = addDaysToDateStr(rentStartDate, safeDays);
   const unitShippingFee = getProductShippingFee(product);
   const deposit = Math.max(0, Number(product.consoleDailyDeposit || 0));
@@ -2948,6 +2960,8 @@ function addToCartConsoleDaily(productId, rentDays, rentStartDate, qty, isAdvanc
     existing.savings = calc.savings;
     existing.deposit = deposit;
     existing.isAdvanceBooking = advanceMode;
+    existing.rentLastPlayDate = rentLastPlayDate;
+    existing.rentEndDate = rentEndDate;
     existing.shippingFee = unitShippingFee;
   } else {
     state.cart.push({
@@ -2968,6 +2982,7 @@ function addToCartConsoleDaily(productId, rentDays, rentStartDate, qty, isAdvanc
       isAdvanceBooking: advanceMode,
       shippingFee: unitShippingFee,
       rentStartDate,
+      rentLastPlayDate,
       rentEndDate,
       qty: addQty
     });
@@ -3201,7 +3216,7 @@ function renderCartModalContents() {
               | 🚚 ค่าส่ง: ${shipText}
             </div>
             <div style="font-size:0.78rem; color:#34d399;">
-              📅 วันเริ่มเช่า: ${formatThaiDate(item.rentStartDate)} → กำหนดส่งคืน: ${formatThaiDate(item.rentEndDate)} (🎉 ไม่มีค่าติดตั้งเครื่อง)
+              📅 เล่นได้: ${formatThaiDate(item.rentStartDate)} – ${formatThaiDate(item.rentLastPlayDate || addDaysToDateStr(item.rentStartDate, Math.max(0, Number(item.rentDays || 1) - 1)))} | กำหนดคืนเครื่อง: <strong>${formatThaiDate(item.rentEndDate)}</strong> (🎉 ฟรีค่าติดตั้ง)
             </div>
             ${stockNoteHtml}
           </div>
@@ -5128,6 +5143,8 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   document.getElementById('admin-booking-form')?.addEventListener('submit', handleSaveAdminBooking);
+  document.getElementById('booking-start-date')?.addEventListener('input', updateAdminBookingReturnPreview);
+  document.getElementById('booking-end-date')?.addEventListener('input', updateAdminBookingReturnPreview);
 
   // Start 1-second real-time stopwatch ticker for active ESP32 consoles
   startEsp32LiveTicker();
@@ -5444,7 +5461,7 @@ function buildOrderContractHtml(order, options = { unmasked: true, isDraft: fals
           ? `<strong style="color:#059669;">🏠 เช่าเครื่องติดบ้าน (ESP32)</strong>`
           : `<strong style="color:#0369a1;">🛒 ซื้อขาด</strong>`;
     const periodText = (isRent || isConsoleDaily)
-      ? `เริ่มเช่า: ${formatThaiDate(item.rentStartDate)}<br><strong>กำหนดส่งคืน: ${formatThaiDate(item.rentEndDate)}</strong>${isConsoleDaily ? '<br><span style="font-size:0.74rem; color:#059669;">ฟรีค่าติดตั้งเครื่อง (฿0)</span>' : ''}`
+      ? `เริ่มเช่า: ${formatThaiDate(item.rentStartDate)} – เล่นถึง ${formatThaiDate(item.rentLastPlayDate || addDaysToDateStr(item.rentStartDate, Math.max(0, Number(item.rentDays || 1) - 1)))}<br><strong>กำหนดส่งคืน: ${formatThaiDate(item.rentEndDate)}</strong>${isConsoleDaily ? '<br><span style="font-size:0.74rem; color:#059669;">ฟรีค่าติดตั้งเครื่อง (฿0)</span>' : ''}`
       : isHomeInstall
         ? `ติดตั้งที่บ้านลูกค้า<br><strong>คิดตามจริง ${formatTHB(item.hourlyRate || 0)}/ชม.</strong><br><span style="font-size:0.74rem; color:#0284c7;">บอร์ด: ${escapeXml(item.esp32DeviceId || 'ESP32')}</span>`
         : `โอนกรรมสิทธิ์ถาวร`;
@@ -7664,11 +7681,14 @@ function renderConsoleCalendarModal() {
     if (upcoming.length === 0) {
       listEl.innerHTML = `<div style="font-size:0.83rem; color:#34d399;">🎉 ขณะนี้ยังไม่มีคิวจองล่วงหน้า — ว่างทุกวัน!</div>`;
     } else {
-      listEl.innerHTML = upcoming.map((b) => `
+      listEl.innerHTML = upcoming.map((b) => {
+        const returnDay = addDaysToDateStr(b.endDate, 1);
+        return `
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; padding:0.55rem 0.75rem; background:rgba(244,63,94,0.1); border:1px solid rgba(244,63,94,0.35); border-radius:8px; font-size:0.82rem;">
           <div>
             <span class="badge" style="background:rgba(244,63,94,0.22); color:#fecdd3;">${getBookingTypeLabel(b.type)}</span>
-            <strong style="margin-inline-start:0.35rem;">${formatThaiDate(b.startDate)} – ${formatThaiDate(b.endDate)}</strong>
+            <strong style="margin-inline-start:0.35rem;">เช่าเล่น ${formatThaiDate(b.startDate)} – ${formatThaiDate(b.endDate)}</strong>
+            <span style="font-size:0.75rem; color:#6ee7b7; margin-inline-start:0.35rem;">(คืนเครื่อง ${formatThaiDate(returnDay)} • วันที่ ${formatThaiDate(returnDay)} ขึ้นว่าง)</span>
             ${state.isAdmin && b.customerName ? `<span style="color:var(--text-secondary); margin-inline-start:0.4rem;">• 👤 ${escapeXml(b.customerName)} ${b.customerPhone ? `(${escapeXml(b.customerPhone)})` : ''}</span>` : ''}
             ${state.isAdmin && b.note ? `<div style="font-size:0.75rem; color:var(--text-muted); margin-top:2px;">📝 ${escapeXml(b.note)}</div>` : ''}
           </div>
@@ -7679,7 +7699,8 @@ function renderConsoleCalendarModal() {
             </div>
           ` : `<span style="color:#fda4af; font-weight:700;">ไม่ว่าง (ติดจอง)</span>`}
         </div>
-      `).join('');
+      `;
+      }).join('');
 
       listEl.querySelectorAll('[data-cal-edit-bk]').forEach((btn) => {
         btn.addEventListener('click', () => openAdminBookingModal(btn.getAttribute('data-cal-edit-bk')));
@@ -7740,12 +7761,17 @@ function renderAdminCalendarTab() {
     return;
   }
 
-  listEl.innerHTML = bookings.map((b) => `
+  listEl.innerHTML = bookings.map((b) => {
+    const returnDay = addDaysToDateStr(b.endDate, 1);
+    return `
     <div style="padding:0.65rem 0.8rem; background:rgba(15,23,42,0.72); border:1px solid rgba(245,158,11,0.32); border-radius:8px; font-size:0.82rem;">
       <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:0.5rem; flex-wrap:wrap;">
         <div>
           <span class="badge badge-amber">${getBookingTypeLabel(b.type)}</span>
-          <strong style="margin-inline-start:0.35rem; color:var(--text-primary);">${formatThaiDate(b.startDate)} – ${formatThaiDate(b.endDate)}</strong>
+          <strong style="margin-inline-start:0.35rem; color:var(--text-primary);">เล่น ${formatThaiDate(b.startDate)} – ${formatThaiDate(b.endDate)}</strong>
+          <div style="color:#6ee7b7; font-size:0.76rem; margin-top:3px;">
+            📦 กำหนดคืนเครื่อง: <strong>${formatThaiDate(returnDay)}</strong> (วันที่ ${formatThaiDate(returnDay)} ขึ้นว่างบนปฏิทิน)
+          </div>
           <div style="color:var(--text-secondary); margin-top:4px;">
             👤 ${escapeXml(b.customerName || 'ไม่ระบุชื่อ')} ${b.customerPhone ? `• 📞 ${escapeXml(b.customerPhone)}` : ''}
           </div>
@@ -7757,7 +7783,8 @@ function renderAdminCalendarTab() {
         </div>
       </div>
     </div>
-  `).join('');
+  `;
+  }).join('');
 
   listEl.querySelectorAll('[data-admin-bk-edit]').forEach((btn) => {
     btn.addEventListener('click', () => openAdminBookingModal(btn.getAttribute('data-admin-bk-edit')));
@@ -7795,7 +7822,24 @@ function openAdminBookingModal(bookingId = null, prefillProductId = '', prefillD
   document.getElementById('booking-cust-phone').value = existing ? (existing.customerPhone || '') : '';
   document.getElementById('booking-note').value = existing ? (existing.note || '') : '';
 
+  updateAdminBookingReturnPreview();
   dlg.showModal();
+}
+
+function updateAdminBookingReturnPreview() {
+  const preview = document.getElementById('booking-return-preview');
+  if (!preview) return;
+  const s = document.getElementById('booking-start-date')?.value;
+  const e = document.getElementById('booking-end-date')?.value;
+  if (!s || !e || e < s) {
+    preview.textContent = 'กรุณาเลือกวันเริ่มเช่า และวันสุดท้ายที่เล่นเครื่องให้ถูกต้อง';
+    return;
+  }
+  const sDate = parseLocalDateStr(s);
+  const eDate = parseLocalDateStr(e);
+  const diffDays = Math.round((eDate - sDate) / (1000 * 60 * 60 * 24)) + 1;
+  const returnDate = addDaysToDateStr(e, 1);
+  preview.innerHTML = `📅 ติดจองบนปฏิทิน: <strong>${formatThaiDate(s)} – ${formatThaiDate(e)}</strong> (รวม <strong>${diffDays} วัน</strong> นับวันแรก) • คืนเครื่อง <strong>${formatThaiDate(returnDate)}</strong> (วันที่ ${formatThaiDate(returnDate)} ขึ้นเครื่องว่าง)`;
 }
 
 async function handleSaveAdminBooking(e) {
