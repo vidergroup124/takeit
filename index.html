@@ -105,6 +105,11 @@
           🏠 เช่าเครื่องติดบ้าน / เช็คชั่วโมง (Real-time)
         </button>
 
+        <button type="button" class="btn btn-amber btn-sm" id="btn-open-console-calendar"
+          title="ดูปฏิทินเช็คคิวว่างของเครื่องคอนโซลและจองวันว่างล่วงหน้า">
+          📅 เช็คคิวว่างเครื่องคอนโซล (ปฏิทิน)
+        </button>
+
         <button type="button" class="btn btn-outline btn-sm" id="btn-check-order">
           📦 เช็คสถานะคำสั่งซื้อ
         </button>
@@ -174,6 +179,10 @@
         </button>
         <button type="button" class="tab-btn" data-admin-tab="esp32" id="btn-admin-tab-esp32">
           📡 เครื่องเช่าติดบ้าน &amp; บอร์ด ESP32 (Real-time) <span class="badge badge-emerald" id="admin-esp32-badge"
+            style="display:none; font-size:0.7rem; padding:0.12rem 0.45rem; margin-inline-start:0.3rem;">0</span>
+        </button>
+        <button type="button" class="tab-btn" data-admin-tab="calendar" id="btn-admin-tab-calendar">
+          📅 จัดการคิวปฏิทินเครื่องคอนโซล <span class="badge badge-amber" id="admin-calendar-badge"
             style="display:none; font-size:0.7rem; padding:0.12rem 0.45rem; margin-inline-start:0.3rem;">0</span>
         </button>
         <button type="button" class="tab-btn" data-admin-tab="support" id="btn-admin-tab-support">
@@ -442,6 +451,57 @@
         <div id="admin-support-tickets-list" style="display:flex; flex-direction:column; gap:0.85rem;"></div>
       </div>
 
+      <!-- Admin Tab 6: Console Availability Queue Calendar Management -->
+      <div id="admin-tab-calendar" class="admin-tab-content" hidden>
+        <div class="highlight-box"
+          style="margin-block-end:1rem; padding:1rem 1.15rem; border-color:rgba(245,158,11,0.45); background:rgba(245,158,11,0.08);">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:0.75rem;">
+            <div>
+              <h3 style="margin:0 0 0.25rem; font-size:1.02rem; color:#fcd34d;">
+                📅 ระบบจัดการคิวปฏิทินเครื่องคอนโซล (เพิ่ม / แก้ไข / ลบ วันติดจอง)
+              </h3>
+              <p style="margin:0; font-size:0.83rem; color:var(--text-secondary);">
+                วันที่มีคิวจะแสดงสีแดงบนปฏิทินหน้าร้านทันที ลูกค้าที่ต้องการจองเครื่องล่วงหน้าจะเลือกจองได้เฉพาะช่วงวันที่ว่างไม่มีติดจองเท่านั้น
+              </p>
+            </div>
+            <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+              <button type="button" class="btn btn-amber btn-sm" id="btn-admin-add-booking">
+                ➕ เพิ่มคิวจอง / บล็อกวันไม่ว่าง
+              </button>
+              <button type="button" class="btn btn-outline btn-sm" id="btn-admin-open-cal-modal">
+                🗓️ เปิดดูปฏิทินมุมมองลูกค้า
+              </button>
+            </div>
+          </div>
+
+          <div style="display:flex; align-items:center; gap:0.65rem; flex-wrap:wrap; margin-block-start:0.85rem;">
+            <label for="admin-cal-console-filter" style="font-size:0.84rem; color:var(--text-secondary);">เลือกดูเครื่องคอนโซล:</label>
+            <select id="admin-cal-console-filter" style="inline-size:auto; min-inline-size:240px;"></select>
+          </div>
+        </div>
+
+        <div class="form-grid-2" style="align-items:start;">
+          <div class="highlight-box" style="padding:1rem;">
+            <div class="calendar-header-bar">
+              <strong style="color:#fcd34d; font-size:0.92rem;">🗓️ ปฏิทินคิวเครื่องที่เลือก</strong>
+              <div class="calendar-nav-group">
+                <button type="button" class="btn btn-outline btn-sm" id="admin-cal-prev">◀</button>
+                <span class="calendar-month-title" id="admin-cal-month-label" style="min-inline-size:125px; font-size:0.9rem;"></span>
+                <button type="button" class="btn btn-outline btn-sm" id="admin-cal-next">▶</button>
+              </div>
+            </div>
+            <div id="admin-cal-grid-wrap"></div>
+          </div>
+
+          <div class="highlight-box" style="padding:1rem;">
+            <h4 style="margin:0 0 0.75rem; color:var(--accent-cyan); font-size:0.95rem;">
+              📋 รายการคิวจอง / วันไม่ว่างทั้งหมดของเครื่องนี้
+            </h4>
+            <div id="admin-bookings-list" style="display:flex; flex-direction:column; gap:0.6rem;"></div>
+          </div>
+        </div>
+      </div>
+
       <!-- Admin Tab 5: Home Console Installation & ESP32 Real-time Sessions -->
       <div id="admin-tab-esp32" class="admin-tab-content" hidden>
         <div class="highlight-box"
@@ -671,6 +731,7 @@
     <form id="rental-calc-form" class="dialog-body">
       <input type="hidden" id="rent-modal-product-id">
       <input type="hidden" id="rent-modal-mode" value="rent">
+      <input type="hidden" id="rent-modal-advance-booking" value="false">
 
       <div id="rent-modal-product-summary" style="display:flex; gap:1rem; align-items:center; margin-block-end:1rem;">
       </div>
@@ -699,6 +760,22 @@
           <div class="field">
             <label for="rent-qty-input" id="rent-qty-label">จำนวนแผ่น</label>
             <input type="number" id="rent-qty-input" min="1" max="10" value="1" required>
+          </div>
+        </div>
+
+        <!-- Mini Calendar & Conflict Checker (Shown for Console Daily Rental & Advance Booking) -->
+        <div id="rent-calendar-availability-box" hidden style="margin-block-end:0.95rem;">
+          <div id="rent-availability-status"></div>
+          <div class="highlight-box" style="padding:0.75rem; border-color:rgba(245,158,11,0.35); background:rgba(15,23,42,0.72);">
+            <div class="calendar-header-bar" style="margin-block-end:0.5rem;">
+              <span style="font-size:0.8rem; font-weight:700; color:#fcd34d;">🗓️ ปฏิทินคิวว่าง (คลิกวันที่สีเขียวเพื่อเลือกวันเริ่มจอง)</span>
+              <div class="calendar-nav-group">
+                <button type="button" class="btn btn-outline btn-sm" id="rent-mini-cal-prev" style="padding:0.18rem 0.5rem;">◀</button>
+                <span id="rent-mini-cal-month" style="font-size:0.82rem; font-weight:700; min-inline-size:110px; text-align:center;"></span>
+                <button type="button" class="btn btn-outline btn-sm" id="rent-mini-cal-next" style="padding:0.18rem 0.5rem;">▶</button>
+              </div>
+            </div>
+            <div id="rent-mini-calendar-wrap"></div>
           </div>
         </div>
 
@@ -1782,12 +1859,123 @@
     </form>
   </dialog>
 
+  <!-- ========================================================================
+       DIALOG 12: Console Availability Queue Calendar Modal (Customer & Admin)
+       ======================================================================== -->
+  <dialog id="dialog-console-calendar" closedby="any" aria-labelledby="console-calendar-title"
+    style="max-inline-size: min(860px, 96vw);">
+    <div class="dialog-header">
+      <h2 id="console-calendar-title">📅 ปฏิทินเช็คคิวว่างเครื่องคอนโซล</h2>
+      <button type="button" class="btn btn-outline btn-sm" data-close-dialog="dialog-console-calendar"
+        aria-label="ปิดหน้าต่าง">✕ ปิด</button>
+    </div>
+    <div class="dialog-body">
+      <div class="highlight-box"
+        style="margin-block-end:1rem; padding:0.9rem 1rem; border-color:rgba(245,158,11,0.42); background:rgba(245,158,11,0.08);">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem;">
+          <div style="flex:1; min-inline-size:220px;">
+            <label for="cal-modal-console-select" style="font-size:0.82rem; color:#fde68a; display:block; margin-block-end:0.3rem;">
+              🕹️ เลือกรุ่นเครื่องคอนโซลที่ต้องการเช็คคิวว่าง:
+            </label>
+            <select id="cal-modal-console-select"></select>
+          </div>
+          <div id="cal-modal-action-wrap" style="display:flex; gap:0.45rem; flex-wrap:wrap; align-items:center;"></div>
+        </div>
+        <div id="cal-modal-today-status" style="margin-block-start:0.7rem;"></div>
+      </div>
+
+      <div class="calendar-header-bar">
+        <div class="calendar-nav-group">
+          <button type="button" class="btn btn-outline btn-sm" id="cal-prev-month">◀ เดือนก่อนหน้า</button>
+          <span class="calendar-month-title" id="cal-month-label"></span>
+          <button type="button" class="btn btn-outline btn-sm" id="cal-next-month">เดือนถัดไป ▶</button>
+          <button type="button" class="btn btn-outline btn-sm" id="cal-goto-today">วันนี้</button>
+        </div>
+        <div class="calendar-legend" style="margin-block-end:0;">
+          <span class="calendar-legend-item"><span class="cal-dot cal-dot-free"></span> ว่างพร้อมเช่า/จอง</span>
+          <span class="calendar-legend-item"><span class="cal-dot cal-dot-booked"></span> ติดจอง / ไม่ว่าง</span>
+          <span class="calendar-legend-item"><span class="cal-dot cal-dot-past"></span> วันที่ผ่านมาแล้ว</span>
+        </div>
+      </div>
+
+      <div id="cal-modal-grid" style="margin-block-end:1rem;"></div>
+
+      <div class="highlight-box" style="padding:0.9rem 1rem;">
+        <h4 style="margin:0 0 0.6rem; font-size:0.92rem; color:var(--accent-cyan);">
+          📋 ช่วงวันที่ติดคิวจองของเครื่องนี้ (คลิกวันที่สีเขียวบนปฏิทินเพื่อจองวันว่างได้ทันที)
+        </h4>
+        <div id="cal-modal-bookings-list" style="display:flex; flex-direction:column; gap:0.45rem;"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- ========================================================================
+       DIALOG 13: Admin Add / Edit Console Queue Booking Modal
+       ======================================================================== -->
+  <dialog id="dialog-admin-booking" closedby="closerequest" aria-labelledby="admin-booking-modal-title"
+    style="max-inline-size: min(560px, 95vw);">
+    <div class="dialog-header">
+      <h2 id="admin-booking-modal-title">📅 เพิ่ม / แก้ไขคิวจองเครื่องคอนโซล</h2>
+      <button type="button" class="btn btn-outline btn-sm" data-close-dialog="dialog-admin-booking"
+        aria-label="ปิดหน้าต่าง">✕ ปิด</button>
+    </div>
+    <form id="admin-booking-form" class="dialog-body">
+      <input type="hidden" id="booking-edit-id">
+
+      <div class="field">
+        <label for="booking-console-select">รุ่นเครื่องคอนโซล *</label>
+        <select id="booking-console-select" required></select>
+      </div>
+
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="booking-start-date">วันเริ่มติดคิว / วันเริ่มเช่า *</label>
+          <input type="date" id="booking-start-date" required>
+        </div>
+        <div class="field">
+          <label for="booking-end-date">วันสิ้นสุด / วันคืนเครื่อง *</label>
+          <input type="date" id="booking-end-date" required>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="booking-type-select">ประเภทสถานะคิว *</label>
+        <select id="booking-type-select" required>
+          <option value="booked">📅 ลูกค้าจองคิวเช่าเหมารายวัน</option>
+          <option value="in_use">🎮 ลูกค้ากำลังเช่าใช้งานอยู่</option>
+          <option value="maintenance">🛠️ ปิดปรับปรุง / ล็อกวันไม่ว่าง</option>
+        </select>
+      </div>
+
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="booking-cust-name">ชื่อลูกค้า / ผู้จอง (เห็นเฉพาะแอดมิน)</label>
+          <input type="text" id="booking-cust-name" placeholder="เช่น คุณเอ / จองผ่านไลน์">
+        </div>
+        <div class="field">
+          <label for="booking-cust-phone">เบอร์โทรศัพท์ติดต่อ</label>
+          <input type="tel" id="booking-cust-phone" placeholder="เช่น 0812345678">
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="booking-note">หมายเหตุเพิ่มเติม (ถ้ามี)</label>
+        <input type="text" id="booking-note" placeholder="เช่น โปร 3 วัน / นัดรับเครื่องช่วงเย็น">
+      </div>
+
+      <div class="dialog-footer" style="padding-inline:0; padding-block-end:0; background:transparent;">
+        <button type="button" class="btn btn-outline" data-close-dialog="dialog-admin-booking">ยกเลิก</button>
+        <button type="submit" class="btn btn-amber">💾 บันทึกคิวลงปฏิทิน</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Toast Container -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <!-- HEIC/HEIF image decoder for Apple iPhone photos in Chrome & other browsers -->
   <script src="https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js" defer></script>
-  <script src="app.js?v=20261125-daily-15" defer></script>
+  <script src="app.js?v=20261130-calendar-16" defer></script>
 </body>
 
 </html>

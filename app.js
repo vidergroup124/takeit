@@ -21,7 +21,8 @@ const STORAGE_KEYS = {
   ADMIN_SESSION: 'takeit_admin_session_v1',
   SUPPORT: 'takeit_support_v1',
   SAVED_CONTACT: 'takeit_saved_contact_v1',
-  CONSOLE_SESSIONS: 'takeit_console_sessions_v1'
+  CONSOLE_SESSIONS: 'takeit_console_sessions_v1',
+  CONSOLE_BOOKINGS: 'takeit_console_bookings_v1'
 };
 
 // High-reliability SVG Data URI generator for crisp gamer product art out of the box
@@ -363,6 +364,12 @@ let state = {
   orders: [],
   supportTickets: [],
   consoleSessions: [],
+  consoleBookings: [],
+  calViewYear: new Date().getFullYear(),
+  calViewMonth: new Date().getMonth(),
+  calSelectedProductId: '',
+  rentMiniCalYear: new Date().getFullYear(),
+  rentMiniCalMonth: new Date().getMonth(),
   settings: { ...DEFAULT_SETTINGS },
   cart: [],
   isAdmin: false,
@@ -790,6 +797,15 @@ async function loadInitialData() {
         }
       } catch (e) {}
     }
+    const savedBookings = localStorage.getItem(STORAGE_KEYS.CONSOLE_BOOKINGS);
+    if (savedBookings) {
+      try {
+        const parsedBookings = JSON.parse(savedBookings);
+        if (Array.isArray(parsedBookings)) {
+          state.consoleBookings = parsedBookings;
+        }
+      } catch (e) {}
+    }
     state.isAdmin = sessionStorage.getItem(STORAGE_KEYS.ADMIN_SESSION) === 'true';
   } catch (err) {
     console.warn('Local storage read warning:', err);
@@ -868,6 +884,7 @@ function saveStateLocally() {
   safeSetLocalStorage(STORAGE_KEYS.CART, compactCart);
   safeSetLocalStorage(STORAGE_KEYS.DELETED_PRODUCTS, state.deletedProductsMap || {});
   safeSetLocalStorage(STORAGE_KEYS.CONSOLE_SESSIONS, state.consoleSessions || []);
+  safeSetLocalStorage(STORAGE_KEYS.CONSOLE_BOOKINGS, state.consoleBookings || []);
   safeSetLocalStorage(STORAGE_KEYS.SETTINGS, state.settings);
 
   // 2. Save support tickets (fallback without heavy base64 attachments if localStorage is full)
@@ -1240,6 +1257,35 @@ async function initCloudConnection() {
         const unsubEsp32 = fsMod.onSnapshot(fsMod.collection(db, 'takeit_console_sessions'), mergeEsp32CloudSnapshot);
         const unsubPs4Tracker = fsMod.onSnapshot(fsMod.collection(db, 'ps4_tracker'), mergeEsp32CloudSnapshot);
 
+        const unsubBookings = fsMod.onSnapshot(fsMod.collection(db, 'takeit_console_bookings'), (snap) => {
+          const localMap = new Map((state.consoleBookings || []).map((b) => [b.id, b]));
+          const mergedMap = new Map(localMap);
+          snap.forEach((d) => {
+            const cloudBk = d.data();
+            const bkId = cloudBk?.id || d.id;
+            if (!bkId) return;
+            const localBk = localMap.get(bkId);
+            const cloudMs = Number(cloudBk?.updatedAtMs || 0);
+            const localMs = Number(localBk?.updatedAtMs || 0);
+            const picked = (localBk && localMs > cloudMs) ? localBk : { ...cloudBk, id: bkId };
+            mergedMap.set(bkId, picked);
+          });
+          state.consoleBookings = Array.from(mergedMap.values()).sort((a, b) =>
+            String(a.startDate || '').localeCompare(String(b.startDate || ''))
+          );
+          saveStateLocally();
+          updateCalendarBadgeCount();
+          if (document.getElementById('dialog-console-calendar')?.open) {
+            renderConsoleCalendarModal();
+          }
+          if (document.getElementById('dialog-rental-calc')?.open && document.getElementById('rent-modal-mode')?.value === 'console_daily') {
+            updateRentalCalculatorBreakdown();
+          }
+          if (state.isAdmin) {
+            renderAdminCalendarTab();
+          }
+        });
+
         let unsubRtdb = () => {};
         if (state.rtdb && state.rtdbModules) {
           try {
@@ -1261,6 +1307,7 @@ async function initCloudConnection() {
           unsubSupport();
           unsubEsp32();
           unsubPs4Tracker();
+          unsubBookings();
           unsubRtdb();
         };
       }
@@ -1982,12 +2029,17 @@ function renderAll() {
   renderCustomerAuthUI();
   updateSupportBadgeCount();
   updateEsp32BadgeCount();
+  updateCalendarBadgeCount();
+  if (document.getElementById('dialog-console-calendar')?.open) {
+    renderConsoleCalendarModal();
+  }
   if (state.isAdmin) {
     renderAdminStats();
     renderAdminOrdersTable();
     renderAdminProductsTable();
     renderAdminSupportTicketsTable();
     renderAdminEsp32Sessions();
+    renderAdminCalendarTab();
     populateSettingsForm();
   }
 }
@@ -2046,6 +2098,8 @@ function renderStorefront() {
     let statusBadgeHtml = '';
     if (isComingSoon) {
       statusBadgeHtml = `<span class="badge badge-amber">⏳ เร็วๆ นี้ (Coming Soon)</span>`;
+    } else if (!isReady && p.canDailyConsoleRent) {
+      statusBadgeHtml = `<span class="badge badge-amber">📅 ไม่ว่างตอนนี้ • เปิดจองล่วงหน้าได้</span>`;
     } else if (!isReady) {
       statusBadgeHtml = `<span class="badge" style="background:rgba(244,63,94,0.2); color:#fda4af;">สินค้าหมดชั่วคราว</span>`;
     } else if (p.canHomeInstall) {
@@ -2122,6 +2176,7 @@ function renderStorefront() {
             <div style="text-align:end;">
               <span style="font-size:0.74rem; color:#34d399; font-weight:700; display:block;">🎉 ไม่มีค่าติดตั้งเครื่อง (฿0)</span>
               <span style="font-size:0.69rem; color:#fde68a; display:block;">${Number(p.consoleDailyDeposit || 0) > 0 ? `มัดจำเครื่อง ${formatTHB(p.consoleDailyDeposit)} (คืน 100%)` : 'ไม่เก็บค่ามัดจำเพิ่ม'}</span>
+              <span style="font-size:0.7rem; color:#38bdf8; display:block; cursor:pointer; text-decoration:underline; margin-block-start:0.12rem;" data-open-console-cal="${escapeXml(p.id)}">🗓️ กดเช็คปฏิทินคิวว่าง</span>
             </div>
           </div>
           ${dailyConsolePromos.length > 0 ? `
@@ -2141,11 +2196,22 @@ function renderStorefront() {
         </button>
       `;
     } else if (!isReady) {
-      actionButtonsHtml = `
-        <button type="button" class="btn btn-outline" disabled style="opacity:0.6; cursor:not-allowed;">
-          ❌ สินค้าหมดสต็อกชั่วคราว
-        </button>
-      `;
+      if (p.canDailyConsoleRent) {
+        actionButtonsHtml = `
+          <button type="button" class="btn btn-amber" data-advance-book-id="${p.id}">
+            📅 จองคิวเครื่องล่วงหน้า (เลือกวันว่าง)
+          </button>
+          <button type="button" class="btn btn-outline btn-sm" data-open-console-cal="${escapeXml(p.id)}">
+            🗓️ ดูปฏิทินคิวว่าง
+          </button>
+        `;
+      } else {
+        actionButtonsHtml = `
+          <button type="button" class="btn btn-outline" disabled style="opacity:0.6; cursor:not-allowed;">
+            ❌ สินค้าหมดสต็อกชั่วคราว
+          </button>
+        `;
+      }
     } else {
       const buyBtn = Number(p.price) > 0
         ? `<button type="button" class="btn btn-primary" data-buy-id="${p.id}">🛒 ซื้อขาด ${formatTHB(p.price)}</button>`
@@ -2232,7 +2298,22 @@ function renderStorefront() {
   grid.querySelectorAll('[data-daily-console-id]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const prodId = btn.getAttribute('data-daily-console-id');
-      openConsoleDailyRentalModal(prodId);
+      openConsoleDailyRentalModal(prodId, { isAdvanceBooking: false });
+    });
+  });
+
+  grid.querySelectorAll('[data-advance-book-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const prodId = btn.getAttribute('data-advance-book-id');
+      openConsoleDailyRentalModal(prodId, { isAdvanceBooking: true });
+    });
+  });
+
+  grid.querySelectorAll('[data-open-console-cal]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const prodId = el.getAttribute('data-open-console-cal') || '';
+      openConsoleCalendarModal(prodId);
     });
   });
 
@@ -2437,6 +2518,10 @@ function openRentalCalculatorModal(productId) {
   document.getElementById('rent-modal-product-id').value = product.id;
   const modeEl = document.getElementById('rent-modal-mode');
   if (modeEl) modeEl.value = 'rent';
+  const advEl = document.getElementById('rent-modal-advance-booking');
+  if (advEl) advEl.value = 'false';
+  const calBox = document.getElementById('rent-calendar-availability-box');
+  if (calBox) calBox.hidden = true;
 
   const titleEl = document.getElementById('rental-dialog-title');
   if (titleEl) titleEl.textContent = '💿 เลือกจำนวนวันเช่าแผ่นเกม';
@@ -2508,17 +2593,26 @@ function openRentalCalculatorModal(productId) {
   dialog.showModal();
 }
 
-function openConsoleDailyRentalModal(productId) {
+function openConsoleDailyRentalModal(productId, options = {}) {
   const product = state.products.find((p) => p.id === productId);
   if (!product || !product.canDailyConsoleRent) return;
+
+  const maxStock = getProductAvailableStock(product);
+  const isAdvanceBooking = Boolean(options.isAdvanceBooking) || maxStock <= 0;
 
   const dialog = document.getElementById('dialog-rental-calc');
   document.getElementById('rent-modal-product-id').value = product.id;
   const modeEl = document.getElementById('rent-modal-mode');
   if (modeEl) modeEl.value = 'console_daily';
+  const advEl = document.getElementById('rent-modal-advance-booking');
+  if (advEl) advEl.value = isAdvanceBooking ? 'true' : 'false';
 
   const titleEl = document.getElementById('rental-dialog-title');
-  if (titleEl) titleEl.textContent = '📅 เช่าเครื่องคอนโซลเหมารายวัน (ไม่มีค่าติดตั้งเครื่อง)';
+  if (titleEl) {
+    titleEl.textContent = isAdvanceBooking
+      ? '📅 จองคิวเครื่องคอนโซลล่วงหน้า (เลือกช่วงวันว่าง)'
+      : '📅 เช่าเครื่องคอนโซลเหมารายวัน (ไม่มีค่าติดตั้งเครื่อง)';
+  }
 
   const dailyRate = Number(product.consoleDailyRate || 0);
   const deposit = Number(product.consoleDailyDeposit || 0);
@@ -2528,7 +2622,7 @@ function openConsoleDailyRentalModal(productId) {
   summaryEl.innerHTML = `
     <img src="${product.image}" alt="${escapeXml(product.name)}" style="inline-size:84px; block-size:64px; object-fit:cover; border-radius:8px;">
     <div>
-      <span class="badge badge-amber">${escapeXml(product.platform)} • เช่าเครื่องเหมารายวัน • ฟรีค่าติดตั้ง (฿0)</span>
+      <span class="badge badge-amber">${escapeXml(product.platform)} • ${isAdvanceBooking ? 'จองคิวล่วงหน้า (เลือกวันว่าง)' : 'เช่าเครื่องเหมารายวัน'} • ฟรีค่าติดตั้ง (฿0)</span>
       <h3 style="margin:0.25rem 0 0; font-size:1.05rem;">${escapeXml(product.name)}</h3>
       <div style="font-size:0.84rem; color:var(--text-secondary);">
         ราคารายวันปกติ <strong>${formatTHB(dailyRate)}/วัน</strong> • <strong style="color:#34d399;">ไม่มีค่าติดตั้งเครื่อง (฿0)</strong>${deposit > 0 ? ` • ค่ามัดจำเครื่อง <strong>${formatTHB(deposit)}</strong> (คืน 100%)` : ''}
@@ -2561,7 +2655,7 @@ function openConsoleDailyRentalModal(productId) {
   const returnShipRow = document.getElementById('calc-return-ship-row');
   if (returnShipRow) returnShipRow.hidden = true;
   const startLabel = document.getElementById('rent-start-date-label');
-  if (startLabel) startLabel.textContent = 'วันที่ต้องการเริ่มเช่า / รับเครื่อง';
+  if (startLabel) startLabel.textContent = isAdvanceBooking ? 'วันที่ต้องการเริ่มจอง / รับเครื่อง (เฉพาะวันว่าง)' : 'วันที่ต้องการเริ่มเช่า / รับเครื่อง';
   const qtyLabel = document.getElementById('rent-qty-label');
   if (qtyLabel) qtyLabel.textContent = 'จำนวนเครื่อง';
   const rateLabel = document.getElementById('calc-rate-label');
@@ -2577,24 +2671,37 @@ function openConsoleDailyRentalModal(productId) {
   const submitBtn = document.getElementById('rent-modal-submit-btn');
   if (submitBtn) {
     submitBtn.className = 'btn btn-amber';
-    submitBtn.textContent = '📅 เพิ่มรายการเช่าเครื่องเหมารายวันลงตะกร้า';
+    submitBtn.textContent = isAdvanceBooking
+      ? '📅 ยืนยันจองคิวล่วงหน้าลงตะกร้า'
+      : '📅 เพิ่มรายการเช่าเครื่องเหมารายวันลงตะกร้า';
   }
 
   const daysInput = document.getElementById('rent-days-input');
   const startDateInput = document.getElementById('rent-start-date');
   const qtyInput = document.getElementById('rent-qty-input');
 
-  const maxStock = getProductAvailableStock(product);
   const inCartQty = getProductQtyInCart(product.id);
   const remainingStock = Math.max(0, maxStock - inCartQty);
 
   daysInput.value = String(defaultDays);
   qtyInput.value = '1';
-  qtyInput.max = String(Math.max(1, remainingStock));
+  qtyInput.max = isAdvanceBooking ? '1' : String(Math.max(1, remainingStock));
 
-  const todayStr = new Date().toISOString().slice(0, 10);
-  startDateInput.value = todayStr;
+  const todayStr = getLocalTodayDateStr();
+  const minStartStr = isAdvanceBooking ? addDaysToDateStr(todayStr, 1) : todayStr;
+  const chosenStart = options.prefillStartDate && options.prefillStartDate >= todayStr
+    ? options.prefillStartDate
+    : findNextAvailableStartDate(product.id, defaultDays, minStartStr);
+
+  startDateInput.value = chosenStart;
   startDateInput.min = todayStr;
+
+  const chosenDateObj = parseLocalDateStr(chosenStart);
+  state.rentMiniCalYear = chosenDateObj.getFullYear();
+  state.rentMiniCalMonth = chosenDateObj.getMonth();
+
+  const calBox = document.getElementById('rent-calendar-availability-box');
+  if (calBox) calBox.hidden = false;
 
   updateRentalCalculatorBreakdown();
   dialog.showModal();
@@ -2623,6 +2730,46 @@ function updateRentalCalculatorBreakdown() {
     const rentFee = calc.totalPrice * qty;
     const depositFee = Number(product.consoleDailyDeposit || 0) * qty;
     const total = rentFee + depositFee + shipFee;
+    const endInclusive = addDaysToDateStr(startDate, Math.max(0, days - 1));
+    const conflict = findConsoleBookingConflict(product.id, startDate, days);
+    const submitBtn = document.getElementById('rent-modal-submit-btn');
+    const statusBox = document.getElementById('rent-availability-status');
+
+    if (statusBox) {
+      if (conflict) {
+        const nextFree = findNextAvailableStartDate(product.id, days, getLocalTodayDateStr());
+        statusBox.innerHTML = `
+          <div class="booking-status-banner is-conflict">
+            <div>
+              <strong>❌ ช่วงวันที่เลือกติดจองจากลูกค้าท่านอื่นแล้ว</strong>
+              <div style="font-size:0.78rem; margin-top:2px;">
+                ชนคิววันที่ ${formatThaiDate(conflict.startDate)} – ${formatThaiDate(conflict.endDate)} กรุณาเลือกวันเริ่มจองใหม่ที่ไม่มีติดจอง
+              </div>
+            </div>
+            <button type="button" class="btn btn-amber btn-sm" id="btn-pick-next-free-date" data-next-date="${nextFree}">
+              ⚡ เลือกวันว่างถัดไป (${formatThaiDate(nextFree)})
+            </button>
+          </div>
+        `;
+        document.getElementById('btn-pick-next-free-date')?.addEventListener('click', () => {
+          document.getElementById('rent-start-date').value = nextFree;
+          const dObj = parseLocalDateStr(nextFree);
+          state.rentMiniCalYear = dObj.getFullYear();
+          state.rentMiniCalMonth = dObj.getMonth();
+          updateRentalCalculatorBreakdown();
+        });
+        if (submitBtn) submitBtn.disabled = true;
+      } else {
+        statusBox.innerHTML = `
+          <div class="booking-status-banner is-free">
+            <span>✅ ช่วงวันที่ <strong>${formatThaiDate(startDate)} – ${formatThaiDate(endInclusive)}</strong> (${days} วัน) <strong>ว่างพร้อมจอง!</strong> ไม่มีติดจองจากลูกค้าท่านอื่น</span>
+          </div>
+        `;
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    }
+
+    renderRentMiniCalendar(product.id, startDate, endInclusive);
 
     document.getElementById('calc-rate-display').textContent = calc.isPromo
       ? `🔥 ${calc.promoLabel}: ${formatTHB(calc.totalPrice)} / ${days} วัน${calc.savings > 0 ? ` (ประหยัด ${formatTHB(calc.savings)}!)` : ''}`
@@ -2638,6 +2785,9 @@ function updateRentalCalculatorBreakdown() {
     document.getElementById('calc-total-display').textContent = formatTHB(total);
     return;
   }
+
+  const submitBtnDisc = document.getElementById('rent-modal-submit-btn');
+  if (submitBtnDisc) submitBtnDisc.disabled = false;
 
   const rentFee = Number(product.rentPricePerDay || 0) * days * qty;
   const depositFee = Number(product.rentDeposit || 0) * qty;
@@ -2753,24 +2903,34 @@ function addToCartRent(productId, rentDays, rentStartDate, qty) {
   return true;
 }
 
-function addToCartConsoleDaily(productId, rentDays, rentStartDate, qty) {
+function addToCartConsoleDaily(productId, rentDays, rentStartDate, qty, isAdvanceBooking = false) {
   const product = state.products.find((p) => p.id === productId);
   if (!product || !product.canDailyConsoleRent) return false;
 
-  const addQty = Math.max(1, Number(qty || 1));
-  const maxStock = getProductAvailableStock(product);
-  const inCart = getProductQtyInCart(productId);
-  if (maxStock <= 0 || inCart >= maxStock) {
-    showToast(`⚠️ ไม่สามารถเพิ่ม "${product.name}" ได้อีก (สินค้าในสต็อกครบจำนวน ${maxStock} ชิ้นแล้ว — รอแอดมินเพิ่มสต็อก)`, 'warning');
-    return false;
-  }
-  if (inCart + addQty > maxStock) {
-    const remaining = maxStock - inCart;
-    showToast(`⚠️ "${product.name}" เพิ่มได้อีกสูงสุด ${remaining} ชิ้น (สต็อกมี ${maxStock} ชิ้น / ในตะกร้ามี ${inCart} ชิ้น)`, 'warning');
+  const safeDays = Math.max(1, Math.floor(Number(rentDays) || 1));
+  const conflict = findConsoleBookingConflict(product.id, rentStartDate, safeDays);
+  if (conflict) {
+    showToast(`❌ ช่วงวันที่ ${formatThaiDate(rentStartDate)} ชนคิวจองเดิม (${formatThaiDate(conflict.startDate)} – ${formatThaiDate(conflict.endDate)}) กรุณาเลือกวันอื่นที่ว่าง`, 'error');
     return false;
   }
 
-  const safeDays = Math.max(1, Math.floor(Number(rentDays) || 1));
+  const maxStock = getProductAvailableStock(product);
+  const advanceMode = Boolean(isAdvanceBooking) || maxStock <= 0;
+  const addQty = advanceMode ? 1 : Math.max(1, Number(qty || 1));
+
+  if (!advanceMode) {
+    const inCart = getProductQtyInCart(productId);
+    if (maxStock <= 0 || inCart >= maxStock) {
+      showToast(`⚠️ ไม่สามารถเพิ่ม "${product.name}" ได้อีก (สินค้าในสต็อกครบจำนวน ${maxStock} ชิ้นแล้ว — รอแอดมินเพิ่มสต็อก)`, 'warning');
+      return false;
+    }
+    if (inCart + addQty > maxStock) {
+      const remaining = maxStock - inCart;
+      showToast(`⚠️ "${product.name}" เพิ่มได้อีกสูงสุด ${remaining} ชิ้น (สต็อกมี ${maxStock} ชิ้น / ในตะกร้ามี ${inCart} ชิ้น)`, 'warning');
+      return false;
+    }
+  }
+
   const calc = calculateConsoleDailyRentPrice(product, safeDays);
   const rentEndDate = addDaysToDateStr(rentStartDate, safeDays);
   const unitShippingFee = getProductShippingFee(product);
@@ -2780,13 +2940,14 @@ function addToCartConsoleDaily(productId, rentDays, rentStartDate, qty) {
     (item) => item.productId === productId && item.mode === 'console_daily' && Number(item.rentDays) === safeDays && item.rentStartDate === rentStartDate
   );
   if (existing) {
-    existing.qty = Number(existing.qty || 1) + addQty;
+    if (!advanceMode) existing.qty = Number(existing.qty || 1) + addQty;
     existing.unitRentTotal = calc.totalPrice;
     existing.dailyRate = calc.dailyRate;
     existing.isPromo = calc.isPromo;
     existing.promoLabel = calc.promoLabel;
     existing.savings = calc.savings;
     existing.deposit = deposit;
+    existing.isAdvanceBooking = advanceMode;
     existing.shippingFee = unitShippingFee;
   } else {
     state.cart.push({
@@ -2804,6 +2965,7 @@ function addToCartConsoleDaily(productId, rentDays, rentStartDate, qty) {
       savings: calc.savings,
       deposit,
       installFee: 0,
+      isAdvanceBooking: advanceMode,
       shippingFee: unitShippingFee,
       rentStartDate,
       rentEndDate,
@@ -2814,7 +2976,7 @@ function addToCartConsoleDaily(productId, rentDays, rentStartDate, qty) {
   saveStateLocally();
   renderCartBadge();
   const promoText = calc.isPromo ? ` (${calc.promoLabel} ${formatTHB(calc.totalPrice)})` : ` (${safeDays} วัน ${formatTHB(calc.totalPrice)})`;
-  showToast(`📅 เพิ่มรายการเช่าเครื่องเหมารายวัน "${product.name}"${promoText} ฟรีค่าติดตั้ง ลงตะกร้าแล้ว!`);
+  showToast(`📅 ${advanceMode ? 'เพิ่มคิวจองล่วงหน้า' : 'เพิ่มรายการเช่าเครื่องเหมารายวัน'} "${product.name}"${promoText} เริ่ม ${formatThaiDate(rentStartDate)} ลงตะกร้าแล้ว!`);
   openCartModal();
   return true;
 }
@@ -2971,13 +3133,16 @@ function renderCartModalContents() {
     const itemImg = (prod && prod.image) || item.image || makeProductBannerSvg(item.name || 'TakeIT', item.platform || 'Console', '#1e3a8a', '#0f172a', '🎮');
     const maxStock = getProductAvailableStock(prod);
     const totalInCartForProd = getProductQtyInCart(item.productId);
-    const isAtStockLimit = !prod || maxStock <= 0 || totalInCartForProd >= maxStock;
+    const isAdvBook = Boolean(item.isAdvanceBooking && item.mode === 'console_daily');
+    const isAtStockLimit = isAdvBook ? true : (!prod || maxStock <= 0 || totalInCartForProd >= maxStock);
 
-    const stockNoteHtml = !prod || maxStock <= 0
-      ? `<div style="font-size:0.75rem; color:#f87171; font-weight:600; margin-block-start:0.2rem;">❌ สินค้าหมดสต็อกชั่วคราว (รอแอดมินเติมสต็อกเพิ่ม)</div>`
-      : isAtStockLimit
-        ? `<div style="font-size:0.75rem; color:#fbbf24; font-weight:600; margin-block-start:0.2rem;">⚠️ ครบจำนวนสต็อกที่มีแล้ว (${totalInCartForProd}/${maxStock} ชิ้น — เพิ่มอีกไม่ได้จนกว่าแอดมินจะเพิ่มสต็อก)</div>`
-        : `<div style="font-size:0.75rem; color:var(--text-muted); margin-block-start:0.2rem;">📦 สต็อกคงเหลือ: ${maxStock} ชิ้น (เลือกอยู่ ${totalInCartForProd}/${maxStock} ชิ้น)</div>`;
+    const stockNoteHtml = isAdvBook
+      ? `<div style="font-size:0.75rem; color:#38bdf8; font-weight:600; margin-block-start:0.2rem;">📅 รายการจองคิวล่วงหน้า (ล็อกช่วงวันว่างบนปฏิทินให้อัตโนมัติหลังยืนยันคำสั่งซื้อ)</div>`
+      : !prod || maxStock <= 0
+        ? `<div style="font-size:0.75rem; color:#f87171; font-weight:600; margin-block-start:0.2rem;">❌ สินค้าหมดสต็อกชั่วคราว (รอแอดมินเติมสต็อกเพิ่ม)</div>`
+        : isAtStockLimit
+          ? `<div style="font-size:0.75rem; color:#fbbf24; font-weight:600; margin-block-start:0.2rem;">⚠️ ครบจำนวนสต็อกที่มีแล้ว (${totalInCartForProd}/${maxStock} ชิ้น — เพิ่มอีกไม่ได้จนกว่าแอดมินจะเพิ่มสต็อก)</div>`
+          : `<div style="font-size:0.75rem; color:var(--text-muted); margin-block-start:0.2rem;">📦 สต็อกคงเหลือ: ${maxStock} ชิ้น (เลือกอยู่ ${totalInCartForProd}/${maxStock} ชิ้น)</div>`;
 
     const buildRightCol = (totalAmount, amountColor) => `
       <div class="cart-actions-col" style="text-align:end;">
@@ -3725,6 +3890,11 @@ function switchAdminTab(tabName) {
     espTab.hidden = tabName !== 'esp32';
     if (tabName === 'esp32') renderAdminEsp32Sessions();
   }
+  const calTab = document.getElementById('admin-tab-calendar');
+  if (calTab) {
+    calTab.hidden = tabName !== 'calendar';
+    if (tabName === 'calendar') renderAdminCalendarTab();
+  }
 }
 
 function openInfoViewerModal(title, bodyHtml) {
@@ -3810,11 +3980,12 @@ document.addEventListener('DOMContentLoaded', () => {
     e.preventDefault();
     const prodId = document.getElementById('rent-modal-product-id').value;
     const mode = document.getElementById('rent-modal-mode')?.value || 'rent';
+    const isAdvance = document.getElementById('rent-modal-advance-booking')?.value === 'true';
     const days = Math.max(1, Number(document.getElementById('rent-days-input').value) || 1);
     const startDate = document.getElementById('rent-start-date').value;
     const qty = Math.max(1, Number(document.getElementById('rent-qty-input').value) || 1);
     const added = mode === 'console_daily'
-      ? addToCartConsoleDaily(prodId, days, startDate, qty)
+      ? addToCartConsoleDaily(prodId, days, startDate, qty, isAdvance)
       : addToCartRent(prodId, days, startDate, qty);
     if (added) {
       document.getElementById('dialog-rental-calc').close();
@@ -3866,9 +4037,18 @@ document.addEventListener('DOMContentLoaded', () => {
     e.preventDefault();
     if (state.cart.length === 0) return;
 
-    // Validate stock availability per product across all cart modes
+    // Validate stock availability per product across all cart modes (skip stock block for advance calendar bookings, check date conflict instead)
     const requestedByProd = new Map();
     for (const item of state.cart) {
+      if (item.mode === 'console_daily') {
+        const conflict = findConsoleBookingConflict(item.productId, item.rentStartDate, item.rentDays);
+        if (conflict) {
+          showToast(`❌ ไม่สามารถจอง "${item.name}" วันที่ ${formatThaiDate(item.rentStartDate)} ได้ เพราะชนคิวจองเดิม (${formatThaiDate(conflict.startDate)} – ${formatThaiDate(conflict.endDate)})`, 'error');
+          renderCartModalContents();
+          return;
+        }
+        if (item.isAdvanceBooking) continue;
+      }
       requestedByProd.set(item.productId, (requestedByProd.get(item.productId) || 0) + Math.max(1, Number(item.qty || 1)));
     }
     for (const [prodId, neededQty] of requestedByProd.entries()) {
@@ -3929,15 +4109,38 @@ document.addEventListener('DOMContentLoaded', () => {
       statusLabel: 'รอตรวจสอบสลิป'
     };
 
-    // Reduce product stock & create ESP32 Console Session if home_install was ordered
+    // Reduce product stock, create ESP32 Session, or record Calendar Booking for daily console rentals
     for (const item of newOrder.items) {
       const p = state.products.find((prod) => prod.id === item.productId);
-      if (p && p.stock >= item.qty) {
+      if (p && !item.isAdvanceBooking && p.stock >= item.qty) {
         p.stock -= item.qty;
         saveProductToCloud(p);
       }
       if (item.mode === 'home_install') {
         await createOrUpdateEsp32SessionFromOrder(newOrder, item);
+      }
+      if (item.mode === 'console_daily' && item.rentStartDate) {
+        const endInclusive = addDaysToDateStr(item.rentStartDate, Math.max(0, Number(item.rentDays || 1) - 1));
+        const bkNow = Date.now();
+        const newBk = {
+          id: `BK-${orderId}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
+          productId: item.productId,
+          consoleName: item.name,
+          platform: item.platform || '',
+          startDate: item.rentStartDate,
+          endDate: endInclusive,
+          type: 'booked',
+          customerName: newOrder.customer?.name || '',
+          customerPhone: newOrder.customer?.phone || '',
+          note: `${item.isAdvanceBooking ? '[จองล่วงหน้า] ' : ''}${item.isPromo ? (item.promoLabel || `โปร ${item.rentDays} วัน`) : `${item.rentDays} วัน`} (ออเดอร์ ${orderId})`,
+          orderId,
+          isDeleted: false,
+          createdAtMs: bkNow,
+          updatedAtMs: bkNow
+        };
+        if (!Array.isArray(state.consoleBookings)) state.consoleBookings = [];
+        state.consoleBookings.push(newBk);
+        await saveConsoleBookingToCloud(newBk);
       }
     }
 
@@ -4855,6 +5058,76 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   document.getElementById('admin-esp32-session-form')?.addEventListener('submit', handleSaveAdminEsp32Session);
+
+  // Console Availability Queue Calendar Wiring
+  document.getElementById('btn-open-console-calendar')?.addEventListener('click', () => {
+    openConsoleCalendarModal();
+  });
+
+  document.getElementById('cal-modal-console-select')?.addEventListener('change', (e) => {
+    state.calSelectedProductId = e.target.value;
+    renderConsoleCalendarModal();
+  });
+
+  document.getElementById('cal-prev-month')?.addEventListener('click', () => {
+    shiftCalendarMonth(-1);
+    renderConsoleCalendarModal();
+  });
+
+  document.getElementById('cal-next-month')?.addEventListener('click', () => {
+    shiftCalendarMonth(1);
+    renderConsoleCalendarModal();
+  });
+
+  document.getElementById('cal-goto-today')?.addEventListener('click', () => {
+    const now = new Date();
+    state.calViewYear = now.getFullYear();
+    state.calViewMonth = now.getMonth();
+    renderConsoleCalendarModal();
+  });
+
+  document.getElementById('rent-mini-cal-prev')?.addEventListener('click', () => {
+    state.rentMiniCalMonth -= 1;
+    if (state.rentMiniCalMonth < 0) {
+      state.rentMiniCalMonth = 11;
+      state.rentMiniCalYear -= 1;
+    }
+    updateRentalCalculatorBreakdown();
+  });
+
+  document.getElementById('rent-mini-cal-next')?.addEventListener('click', () => {
+    state.rentMiniCalMonth += 1;
+    if (state.rentMiniCalMonth > 11) {
+      state.rentMiniCalMonth = 0;
+      state.rentMiniCalYear += 1;
+    }
+    updateRentalCalculatorBreakdown();
+  });
+
+  document.getElementById('admin-cal-console-filter')?.addEventListener('change', (e) => {
+    state.calSelectedProductId = e.target.value;
+    renderAdminCalendarTab();
+  });
+
+  document.getElementById('admin-cal-prev')?.addEventListener('click', () => {
+    shiftCalendarMonth(-1);
+    renderAdminCalendarTab();
+  });
+
+  document.getElementById('admin-cal-next')?.addEventListener('click', () => {
+    shiftCalendarMonth(1);
+    renderAdminCalendarTab();
+  });
+
+  document.getElementById('btn-admin-add-booking')?.addEventListener('click', () => {
+    openAdminBookingModal(null, state.calSelectedProductId);
+  });
+
+  document.getElementById('btn-admin-open-cal-modal')?.addEventListener('click', () => {
+    openConsoleCalendarModal(state.calSelectedProductId);
+  });
+
+  document.getElementById('admin-booking-form')?.addEventListener('submit', handleSaveAdminBooking);
 
   // Start 1-second real-time stopwatch ticker for active ESP32 consoles
   startEsp32LiveTicker();
@@ -7085,5 +7358,524 @@ function openEsp32SessionContract(sessionId, autoPrint = false, unmasked = true)
     setTimeout(() => printActiveContract(), 150);
   }
 }
+
+// ============================================================================
+// Console Availability Queue Calendar & Advance Booking Engine
+// ============================================================================
+const THAI_MONTH_NAMES = [
+  'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน',
+  'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'
+];
+
+function getLocalTodayDateStr() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function parseLocalDateStr(dateStr) {
+  const parts = String(dateStr || '').split('-').map(Number);
+  if (parts.length === 3 && parts[0] > 2000 && parts[1] >= 1 && parts[2] >= 1) {
+    return new Date(parts[0], parts[1] - 1, parts[2]);
+  }
+  return new Date();
+}
+
+function shiftCalendarMonth(delta) {
+  state.calViewMonth += delta;
+  if (state.calViewMonth < 0) {
+    state.calViewMonth = 11;
+    state.calViewYear -= 1;
+  } else if (state.calViewMonth > 11) {
+    state.calViewMonth = 0;
+    state.calViewYear += 1;
+  }
+}
+
+function getCalendarConsoles() {
+  return (state.products || []).filter((p) => p.category === 'console' || p.canDailyConsoleRent || p.canHomeInstall);
+}
+
+function getActiveBookingsForProduct(productId) {
+  return (state.consoleBookings || [])
+    .filter((b) => b && !b.isDeleted && b.productId === productId && b.startDate && b.endDate)
+    .sort((a, b) => String(a.startDate).localeCompare(String(b.startDate)));
+}
+
+function getBookingTypeLabel(type) {
+  if (type === 'in_use') return '🎮 ลูกค้ากำลังเช่าอยู่';
+  if (type === 'maintenance') return '🛠️ ปิดปรับปรุง / ไม่ว่าง';
+  return '📅 ติดจองคิวเหมารายวัน';
+}
+
+function isDateInBookingRange(dateStr, booking) {
+  if (!dateStr || !booking || !booking.startDate || !booking.endDate) return false;
+  return dateStr >= booking.startDate && dateStr <= booking.endDate;
+}
+
+function findConsoleBookingConflict(productId, startDateStr, days) {
+  if (!productId || !startDateStr) return null;
+  const safeDays = Math.max(1, Math.floor(Number(days) || 1));
+  const bookings = getActiveBookingsForProduct(productId);
+  if (bookings.length === 0) return null;
+  for (let i = 0; i < safeDays; i++) {
+    const checkDate = addDaysToDateStr(startDateStr, i);
+    const hit = bookings.find((b) => isDateInBookingRange(checkDate, b));
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function findNextAvailableStartDate(productId, days = 1, fromDateStr = getLocalTodayDateStr()) {
+  const safeDays = Math.max(1, Math.floor(Number(days) || 1));
+  for (let offset = 0; offset <= 120; offset++) {
+    const candidate = addDaysToDateStr(fromDateStr, offset);
+    if (!findConsoleBookingConflict(productId, candidate, safeDays)) {
+      return candidate;
+    }
+  }
+  return fromDateStr;
+}
+
+function updateCalendarBadgeCount() {
+  const badge = document.getElementById('admin-calendar-badge');
+  if (!badge) return;
+  const today = getLocalTodayDateStr();
+  const upcomingCount = (state.consoleBookings || []).filter((b) => b && !b.isDeleted && b.endDate >= today).length;
+  if (upcomingCount > 0) {
+    badge.textContent = String(upcomingCount);
+    badge.style.display = 'inline-block';
+  } else {
+    badge.style.display = 'none';
+  }
+}
+
+async function saveConsoleBookingToCloud(booking) {
+  if (!booking || !booking.id) return;
+  if (state.firestoreDb && state.firebaseModules) {
+    try {
+      const { doc, setDoc } = state.firebaseModules;
+      await setDoc(doc(state.firestoreDb, 'takeit_console_bookings', booking.id), booking, { merge: true });
+    } catch (err) {
+      console.warn('Firestore save console booking warning:', err);
+    }
+  }
+}
+
+async function deleteConsoleBookingFromCloud(bookingId, deletedAtMs = Date.now()) {
+  if (!bookingId) return;
+  if (state.firestoreDb && state.firebaseModules) {
+    try {
+      const { doc, setDoc } = state.firebaseModules;
+      await setDoc(doc(state.firestoreDb, 'takeit_console_bookings', bookingId), {
+        id: bookingId,
+        isDeleted: true,
+        deletedAtMs,
+        updatedAtMs: deletedAtMs
+      }, { merge: true });
+    } catch (err) {
+      console.warn('Firestore delete console booking warning:', err);
+    }
+  }
+}
+
+function buildCalendarMonthHtml(productId, year, month, options = {}) {
+  const isMini = Boolean(options.isMini);
+  const selectedStart = options.selectedStart || '';
+  const selectedEnd = options.selectedEnd || '';
+  const todayStr = getLocalTodayDateStr();
+  const bookings = getActiveBookingsForProduct(productId);
+
+  const firstDay = new Date(year, month, 1).getDay();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+
+  const weekdays = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'];
+  const headerHtml = `<div class="calendar-weekdays">${weekdays.map((w) => `<div>${w}</div>`).join('')}</div>`;
+
+  const cells = [];
+  for (let i = 0; i < firstDay; i++) {
+    cells.push(`<div class="cal-day is-empty ${isMini ? 'is-mini' : ''}"></div>`);
+  }
+
+  for (let day = 1; day <= daysInMonth; day++) {
+    const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const isPast = dateStr < todayStr;
+    const isToday = dateStr === todayStr;
+    const hitBooking = bookings.find((b) => isDateInBookingRange(dateStr, b));
+    const isBooked = Boolean(hitBooking);
+    const isSelected = Boolean(selectedStart && selectedEnd && dateStr >= selectedStart && dateStr <= selectedEnd);
+
+    const cls = ['cal-day'];
+    if (isMini) cls.push('is-mini');
+    if (isPast) cls.push('is-past');
+    else if (isBooked) cls.push('is-booked');
+    else cls.push('is-available');
+    if (isToday) cls.push('is-today');
+    if (isSelected && !isBooked) cls.push('is-selected-range');
+
+    const tagText = isPast ? '' : (isBooked ? 'ติดจอง' : (isSelected ? 'เลือกอยู่' : 'ว่าง'));
+    const titleAttr = isBooked
+      ? `ติดคิว (${formatThaiDate(hitBooking.startDate)} – ${formatThaiDate(hitBooking.endDate)})`
+      : (isPast ? 'วันที่ผ่านมาแล้ว' : `ว่างพร้อมเช่า/จอง (${formatThaiDate(dateStr)})`);
+
+    const clickable = (!isPast && !isBooked) || Boolean(options.allowBookedClick && state.isAdmin);
+    cells.push(`
+      <button type="button" class="${cls.join(' ')}" ${clickable ? `data-cal-date="${dateStr}"` : 'disabled'} title="${escapeXml(titleAttr)}">
+        <span class="cal-day-num">${day}</span>
+        ${tagText ? `<span class="cal-day-tag">${tagText}</span>` : ''}
+      </button>
+    `);
+  }
+
+  return `${headerHtml}<div class="calendar-grid">${cells.join('')}</div>`;
+}
+
+function renderRentMiniCalendar(productId, selectedStart, selectedEnd) {
+  const wrap = document.getElementById('rent-mini-calendar-wrap');
+  const monthEl = document.getElementById('rent-mini-cal-month');
+  if (!wrap) return;
+  if (monthEl) {
+    monthEl.textContent = `${THAI_MONTH_NAMES[state.rentMiniCalMonth]} ${state.rentMiniCalYear + 543}`;
+  }
+  wrap.innerHTML = buildCalendarMonthHtml(productId, state.rentMiniCalYear, state.rentMiniCalMonth, {
+    isMini: true,
+    selectedStart,
+    selectedEnd
+  });
+  wrap.querySelectorAll('[data-cal-date]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pickedDate = btn.getAttribute('data-cal-date');
+      if (!pickedDate) return;
+      const startInput = document.getElementById('rent-start-date');
+      if (startInput) startInput.value = pickedDate;
+      updateRentalCalculatorBreakdown();
+    });
+  });
+}
+
+function openConsoleCalendarModal(productId = '') {
+  const dlg = document.getElementById('dialog-console-calendar');
+  if (!dlg) return;
+  const consoles = getCalendarConsoles();
+  if (productId && consoles.some((c) => c.id === productId)) {
+    state.calSelectedProductId = productId;
+  } else if (!state.calSelectedProductId || !consoles.some((c) => c.id === state.calSelectedProductId)) {
+    state.calSelectedProductId = consoles[0]?.id || '';
+  }
+  renderConsoleCalendarModal();
+  if (!dlg.open) dlg.showModal();
+}
+
+function renderConsoleCalendarModal() {
+  const consoles = getCalendarConsoles();
+  const selectEl = document.getElementById('cal-modal-console-select');
+  const gridEl = document.getElementById('cal-modal-grid');
+  const monthLabel = document.getElementById('cal-month-label');
+  const statusEl = document.getElementById('cal-modal-today-status');
+  const actionWrap = document.getElementById('cal-modal-action-wrap');
+  const listEl = document.getElementById('cal-modal-bookings-list');
+  if (!selectEl || !gridEl) return;
+
+  if (consoles.length === 0) {
+    selectEl.innerHTML = '<option value="">ยังไม่มีเครื่องคอนโซลในระบบ</option>';
+    gridEl.innerHTML = '<div style="text-align:center; padding:1.5rem; color:var(--text-muted);">ยังไม่มีเครื่องคอนโซลให้ตรวจสอบคิว</div>';
+    return;
+  }
+
+  if (!state.calSelectedProductId || !consoles.some((c) => c.id === state.calSelectedProductId)) {
+    state.calSelectedProductId = consoles[0].id;
+  }
+
+  selectEl.innerHTML = consoles.map((c) => {
+    const readyTxt = (c.status === 'ready' && Number(c.stock) > 0) ? 'พร้อมเช่า' : 'ไม่ว่าง/จองล่วงหน้าได้';
+    return `<option value="${escapeXml(c.id)}" ${c.id === state.calSelectedProductId ? 'selected' : ''}>${escapeXml(c.name)} (${escapeXml(c.platform)} • ${readyTxt})</option>`;
+  }).join('');
+
+  const prod = consoles.find((c) => c.id === state.calSelectedProductId);
+  if (!prod) return;
+
+  const todayStr = getLocalTodayDateStr();
+  const bookings = getActiveBookingsForProduct(prod.id);
+  const todayBooked = bookings.find((b) => isDateInBookingRange(todayStr, b));
+  const isOutOfStock = prod.status !== 'ready' || Number(prod.stock || 0) <= 0;
+  const nextFree = findNextAvailableStartDate(prod.id, 1, isOutOfStock ? addDaysToDateStr(todayStr, 1) : todayStr);
+
+  if (statusEl) {
+    if (todayBooked || isOutOfStock) {
+      statusEl.innerHTML = `
+        <div class="booking-status-banner is-conflict" style="margin:0;">
+          <span>🔴 <strong>วันนี้ไม่ว่าง / ติดคิวอยู่</strong> ${todayBooked ? `(ติดจองถึง ${formatThaiDate(todayBooked.endDate)})` : '(สต็อกหมดชั่วคราว)'} • 🟢 <strong>วันว่างถัดไป: ${formatThaiDate(nextFree)}</strong></span>
+        </div>
+      `;
+    } else {
+      statusEl.innerHTML = `
+        <div class="booking-status-banner is-free" style="margin:0;">
+          <span>🟢 <strong>เครื่องว่างพร้อมเช่าวันนี้!</strong> (สต็อกคงเหลือ ${Number(prod.stock || 0)} เครื่อง — คลิกวันที่สีเขียวบนปฏิทินเพื่อจองได้ทันที)</span>
+        </div>
+      `;
+    }
+  }
+
+  if (actionWrap) {
+    const btns = [];
+    if (prod.canDailyConsoleRent) {
+      btns.push(`<button type="button" class="btn btn-amber btn-sm" id="btn-cal-book-this-console">📅 ${isOutOfStock ? 'จองคิวล่วงหน้าเครื่องนี้' : 'เช่าเหมารายวันเครื่องนี้'}</button>`);
+    }
+    if (state.isAdmin) {
+      btns.push(`<button type="button" class="btn btn-emerald btn-sm" id="btn-cal-admin-add">➕ แอดมินเพิ่มคิว</button>`);
+    }
+    actionWrap.innerHTML = btns.join('');
+    document.getElementById('btn-cal-book-this-console')?.addEventListener('click', () => {
+      document.getElementById('dialog-console-calendar')?.close();
+      openConsoleDailyRentalModal(prod.id, { isAdvanceBooking: isOutOfStock, prefillStartDate: nextFree });
+    });
+    document.getElementById('btn-cal-admin-add')?.addEventListener('click', () => {
+      openAdminBookingModal(null, prod.id);
+    });
+  }
+
+  if (monthLabel) {
+    monthLabel.textContent = `${THAI_MONTH_NAMES[state.calViewMonth]} ${state.calViewYear + 543}`;
+  }
+
+  gridEl.innerHTML = buildCalendarMonthHtml(prod.id, state.calViewYear, state.calViewMonth, {
+    isMini: false
+  });
+
+  gridEl.querySelectorAll('[data-cal-date]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pickedDate = btn.getAttribute('data-cal-date');
+      if (!pickedDate) return;
+      if (prod.canDailyConsoleRent) {
+        document.getElementById('dialog-console-calendar')?.close();
+        openConsoleDailyRentalModal(prod.id, { isAdvanceBooking: isOutOfStock, prefillStartDate: pickedDate });
+      } else if (state.isAdmin) {
+        openAdminBookingModal(null, prod.id, pickedDate);
+      } else {
+        showToast(`🟢 วันที่ ${formatThaiDate(pickedDate)} ว่างพร้อมใช้งาน!`);
+      }
+    });
+  });
+
+  if (listEl) {
+    const upcoming = bookings.filter((b) => b.endDate >= todayStr);
+    if (upcoming.length === 0) {
+      listEl.innerHTML = `<div style="font-size:0.83rem; color:#34d399;">🎉 ขณะนี้ยังไม่มีคิวจองล่วงหน้า — ว่างทุกวัน!</div>`;
+    } else {
+      listEl.innerHTML = upcoming.map((b) => `
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; padding:0.55rem 0.75rem; background:rgba(244,63,94,0.1); border:1px solid rgba(244,63,94,0.35); border-radius:8px; font-size:0.82rem;">
+          <div>
+            <span class="badge" style="background:rgba(244,63,94,0.22); color:#fecdd3;">${getBookingTypeLabel(b.type)}</span>
+            <strong style="margin-inline-start:0.35rem;">${formatThaiDate(b.startDate)} – ${formatThaiDate(b.endDate)}</strong>
+            ${state.isAdmin && b.customerName ? `<span style="color:var(--text-secondary); margin-inline-start:0.4rem;">• 👤 ${escapeXml(b.customerName)} ${b.customerPhone ? `(${escapeXml(b.customerPhone)})` : ''}</span>` : ''}
+            ${state.isAdmin && b.note ? `<div style="font-size:0.75rem; color:var(--text-muted); margin-top:2px;">📝 ${escapeXml(b.note)}</div>` : ''}
+          </div>
+          ${state.isAdmin ? `
+            <div style="display:flex; gap:0.35rem;">
+              <button type="button" class="btn btn-outline btn-sm" data-cal-edit-bk="${escapeXml(b.id)}">✏️ แก้ไข</button>
+              <button type="button" class="btn btn-danger btn-sm" data-cal-del-bk="${escapeXml(b.id)}">🗑️ ลบ</button>
+            </div>
+          ` : `<span style="color:#fda4af; font-weight:700;">ไม่ว่าง (ติดจอง)</span>`}
+        </div>
+      `).join('');
+
+      listEl.querySelectorAll('[data-cal-edit-bk]').forEach((btn) => {
+        btn.addEventListener('click', () => openAdminBookingModal(btn.getAttribute('data-cal-edit-bk')));
+      });
+      listEl.querySelectorAll('[data-cal-del-bk]').forEach((btn) => {
+        btn.addEventListener('click', () => deleteConsoleBookingById(btn.getAttribute('data-cal-del-bk')));
+      });
+    }
+  }
+}
+
+function renderAdminCalendarTab() {
+  const filterEl = document.getElementById('admin-cal-console-filter');
+  const gridWrap = document.getElementById('admin-cal-grid-wrap');
+  const monthLabel = document.getElementById('admin-cal-month-label');
+  const listEl = document.getElementById('admin-bookings-list');
+  if (!filterEl || !gridWrap || !listEl) return;
+
+  const consoles = getCalendarConsoles();
+  if (consoles.length === 0) {
+    filterEl.innerHTML = '<option value="">ยังไม่มีเครื่องคอนโซล</option>';
+    gridWrap.innerHTML = '';
+    listEl.innerHTML = '<div style="color:var(--text-muted); font-size:0.84rem;">เพิ่มเครื่องคอนโซลในหน้าจัดการสินค้าก่อนครับ</div>';
+    return;
+  }
+
+  if (!state.calSelectedProductId || !consoles.some((c) => c.id === state.calSelectedProductId)) {
+    state.calSelectedProductId = consoles[0].id;
+  }
+
+  filterEl.innerHTML = consoles.map((c) =>
+    `<option value="${escapeXml(c.id)}" ${c.id === state.calSelectedProductId ? 'selected' : ''}>${escapeXml(c.name)} (${escapeXml(c.platform)})</option>`
+  ).join('');
+
+  if (monthLabel) {
+    monthLabel.textContent = `${THAI_MONTH_NAMES[state.calViewMonth]} ${state.calViewYear + 543}`;
+  }
+
+  gridWrap.innerHTML = buildCalendarMonthHtml(state.calSelectedProductId, state.calViewYear, state.calViewMonth, {
+    isMini: true,
+    allowBookedClick: true
+  });
+
+  gridWrap.querySelectorAll('[data-cal-date]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pickedDate = btn.getAttribute('data-cal-date');
+      if (pickedDate) openAdminBookingModal(null, state.calSelectedProductId, pickedDate);
+    });
+  });
+
+  const bookings = getActiveBookingsForProduct(state.calSelectedProductId);
+  if (bookings.length === 0) {
+    listEl.innerHTML = `
+      <div style="text-align:center; padding:1.4rem; color:var(--text-muted); border:1px dashed var(--border-subtle); border-radius:var(--radius-sm); font-size:0.84rem;">
+        ยังไม่มีรายการคิวจองของเครื่องนี้ กดปุ่ม "➕ เพิ่มคิวจอง / บล็อกวันไม่ว่าง" หรือคลิกที่วันที่บนปฏิทินได้เลยครับ
+      </div>
+    `;
+    return;
+  }
+
+  listEl.innerHTML = bookings.map((b) => `
+    <div style="padding:0.65rem 0.8rem; background:rgba(15,23,42,0.72); border:1px solid rgba(245,158,11,0.32); border-radius:8px; font-size:0.82rem;">
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:0.5rem; flex-wrap:wrap;">
+        <div>
+          <span class="badge badge-amber">${getBookingTypeLabel(b.type)}</span>
+          <strong style="margin-inline-start:0.35rem; color:var(--text-primary);">${formatThaiDate(b.startDate)} – ${formatThaiDate(b.endDate)}</strong>
+          <div style="color:var(--text-secondary); margin-top:4px;">
+            👤 ${escapeXml(b.customerName || 'ไม่ระบุชื่อ')} ${b.customerPhone ? `• 📞 ${escapeXml(b.customerPhone)}` : ''}
+          </div>
+          ${b.note ? `<div style="color:var(--text-muted); font-size:0.76rem; margin-top:2px;">📝 ${escapeXml(b.note)}</div>` : ''}
+        </div>
+        <div style="display:flex; gap:0.35rem;">
+          <button type="button" class="btn btn-outline btn-sm" data-admin-bk-edit="${escapeXml(b.id)}">✏️ แก้ไข</button>
+          <button type="button" class="btn btn-danger btn-sm" data-admin-bk-del="${escapeXml(b.id)}">🗑️ ลบ</button>
+        </div>
+      </div>
+    </div>
+  `).join('');
+
+  listEl.querySelectorAll('[data-admin-bk-edit]').forEach((btn) => {
+    btn.addEventListener('click', () => openAdminBookingModal(btn.getAttribute('data-admin-bk-edit')));
+  });
+  listEl.querySelectorAll('[data-admin-bk-del]').forEach((btn) => {
+    btn.addEventListener('click', () => deleteConsoleBookingById(btn.getAttribute('data-admin-bk-del')));
+  });
+}
+
+function openAdminBookingModal(bookingId = null, prefillProductId = '', prefillDate = '') {
+  const dlg = document.getElementById('dialog-admin-booking');
+  if (!dlg) return;
+  const consoles = getCalendarConsoles();
+  const selectEl = document.getElementById('booking-console-select');
+  if (selectEl) {
+    selectEl.innerHTML = consoles.map((c) =>
+      `<option value="${escapeXml(c.id)}">${escapeXml(c.name)} (${escapeXml(c.platform)})</option>`
+    ).join('');
+  }
+
+  const existing = bookingId ? (state.consoleBookings || []).find((b) => b.id === bookingId && !b.isDeleted) : null;
+  const todayStr = getLocalTodayDateStr();
+
+  document.getElementById('admin-booking-modal-title').textContent = existing
+    ? '✏️ แก้ไขคิวจองเครื่องคอนโซล'
+    : '➕ เพิ่มคิวจอง / บล็อกวันไม่ว่างในปฏิทิน';
+  document.getElementById('booking-edit-id').value = existing ? existing.id : '';
+  if (selectEl) {
+    selectEl.value = existing ? existing.productId : (prefillProductId || state.calSelectedProductId || consoles[0]?.id || '');
+  }
+  document.getElementById('booking-start-date').value = existing ? existing.startDate : (prefillDate || todayStr);
+  document.getElementById('booking-end-date').value = existing ? existing.endDate : (prefillDate || todayStr);
+  document.getElementById('booking-type-select').value = existing ? (existing.type || 'booked') : 'booked';
+  document.getElementById('booking-cust-name').value = existing ? (existing.customerName || '') : '';
+  document.getElementById('booking-cust-phone').value = existing ? (existing.customerPhone || '') : '';
+  document.getElementById('booking-note').value = existing ? (existing.note || '') : '';
+
+  dlg.showModal();
+}
+
+async function handleSaveAdminBooking(e) {
+  e.preventDefault();
+  const editId = document.getElementById('booking-edit-id').value.trim();
+  const productId = document.getElementById('booking-console-select').value;
+  const startDate = document.getElementById('booking-start-date').value;
+  const endDate = document.getElementById('booking-end-date').value;
+  const type = document.getElementById('booking-type-select').value || 'booked';
+  const customerName = document.getElementById('booking-cust-name').value.trim();
+  const customerPhone = document.getElementById('booking-cust-phone').value.trim();
+  const note = document.getElementById('booking-note').value.trim();
+
+  if (!productId || !startDate || !endDate) {
+    showToast('⚠️ กรุณาเลือกเครื่องคอนโซลและระบุวันเริ่ม-วันสิ้นสุดให้ครบถ้วนครับ', 'warning');
+    return;
+  }
+  if (endDate < startDate) {
+    showToast('⚠️ วันสิ้นสุดต้องไม่น้อยกว่าวันเริ่มติดคิวครับ', 'warning');
+    return;
+  }
+
+  const prod = state.products.find((p) => p.id === productId);
+  const nowMs = Date.now();
+  const existing = editId ? (state.consoleBookings || []).find((b) => b.id === editId) : null;
+  const bookingObj = {
+    id: editId || `BK-${nowMs}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
+    productId,
+    consoleName: prod?.name || 'เครื่องคอนโซล',
+    platform: prod?.platform || '',
+    startDate,
+    endDate,
+    type,
+    customerName,
+    customerPhone,
+    note,
+    orderId: existing?.orderId || '',
+    isDeleted: false,
+    createdAtMs: existing?.createdAtMs || nowMs,
+    updatedAtMs: nowMs
+  };
+
+  if (!Array.isArray(state.consoleBookings)) state.consoleBookings = [];
+  const idx = state.consoleBookings.findIndex((b) => b.id === bookingObj.id);
+  if (idx > -1) {
+    state.consoleBookings[idx] = bookingObj;
+  } else {
+    state.consoleBookings.push(bookingObj);
+  }
+  state.calSelectedProductId = productId;
+  saveStateLocally();
+  await saveConsoleBookingToCloud(bookingObj);
+  updateCalendarBadgeCount();
+  renderAdminCalendarTab();
+  if (document.getElementById('dialog-console-calendar')?.open) {
+    renderConsoleCalendarModal();
+  }
+  document.getElementById('dialog-admin-booking')?.close();
+  showToast(`📅 บันทึกคิวเครื่อง "${bookingObj.consoleName}" (${formatThaiDate(startDate)} – ${formatThaiDate(endDate)}) เรียบร้อยแล้ว!`);
+}
+
+async function deleteConsoleBookingById(bookingId) {
+  if (!bookingId) return;
+  const nowMs = Date.now();
+  if (!Array.isArray(state.consoleBookings)) state.consoleBookings = [];
+  const existing = state.consoleBookings.find((b) => b.id === bookingId);
+  if (existing) {
+    existing.isDeleted = true;
+    existing.deletedAtMs = nowMs;
+    existing.updatedAtMs = nowMs;
+  }
+  saveStateLocally();
+  await deleteConsoleBookingFromCloud(bookingId, nowMs);
+  updateCalendarBadgeCount();
+  renderAdminCalendarTab();
+  if (document.getElementById('dialog-console-calendar')?.open) {
+    renderConsoleCalendarModal();
+  }
+  showToast('🗑️ ลบคิวออกจากปฏิทินเรียบร้อยแล้ว (วันที่ดังกล่าวเปิดว่างให้จองได้ทันที)');
+}
+
 
 
