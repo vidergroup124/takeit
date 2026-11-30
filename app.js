@@ -2991,8 +2991,7 @@ function addToCartConsoleDaily(productId, rentDays, rentStartDate, qty, isAdvanc
   saveStateLocally();
   renderCartBadge();
   const promoText = calc.isPromo ? ` (${calc.promoLabel} ${formatTHB(calc.totalPrice)})` : ` (${safeDays} วัน ${formatTHB(calc.totalPrice)})`;
-  showToast(`📅 ${advanceMode ? 'เพิ่มคิวจองล่วงหน้า' : 'เพิ่มรายการเช่าเครื่องเหมารายวัน'} "${product.name}"${promoText} เริ่ม ${formatThaiDate(rentStartDate)} ลงตะกร้าแล้ว!`);
-  openCartModal();
+  showToast(`✅ เพิ่มสินค้าลงตะกร้าแล้ว! ${advanceMode ? 'จองคิวล่วงหน้า' : 'เช่าเครื่องเหมารายวัน'} "${product.name}"${promoText} เริ่ม ${formatThaiDate(rentStartDate)}`);
   return true;
 }
 
@@ -3365,7 +3364,9 @@ function renderAdminOrdersTable() {
     'รอตรวจสอบสลิป',
     'ชำระเงินแล้ว / กำลังจัดส่ง',
     'กำลังเช่าแผ่นเกม',
+    'กำลังเช่าเครื่องเกม',
     'คืนแผ่นแล้ว / คืนมัดจำเรียบร้อย',
+    'คืนเครื่องเกมแล้ว',
     'สำเร็จเรียบร้อย',
     'ยกเลิกรายการ'
   ];
@@ -4003,7 +4004,7 @@ document.addEventListener('DOMContentLoaded', () => {
       ? addToCartConsoleDaily(prodId, days, startDate, qty, isAdvance)
       : addToCartRent(prodId, days, startDate, qty);
     if (added) {
-      document.getElementById('dialog-rental-calc').close();
+      document.getElementById('dialog-rental-calc')?.close();
     }
   });
 
