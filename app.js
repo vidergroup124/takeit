@@ -838,7 +838,8 @@ async function loadInitialData() {
 
   const hasSavedProductsKey = localStorage.getItem(STORAGE_KEYS.PRODUCTS) !== null;
   const hasDeletedHistory = Object.keys(state.deletedProductsMap || {}).length > 0;
-  if ((!Array.isArray(state.products) || state.products.length === 0) && !hasSavedProductsKey && !hasDeletedHistory) {
+  const isLocalOnlyMode = !state.settings?.cloudProvider || state.settings.cloudProvider === 'local';
+  if (isLocalOnlyMode && (!Array.isArray(state.products) || state.products.length === 0) && !hasSavedProductsKey && !hasDeletedHistory) {
     state.products = [...DEFAULT_PRODUCTS];
   }
   state.products = ensureProductGalleryImages(state.products || []);
@@ -1030,8 +1031,11 @@ async function initCloudConnection() {
         }
         state.products = sortProductsCatalog(ensureProductGalleryImages(Array.from(cloudMap.values())));
       } else {
-        // Firestore collection is empty — only seed if user hasn't intentionally deleted products
-        if (Object.keys(state.deletedProductsMap || {}).length === 0) {
+        // Firestore collection is empty — only seed if user hasn't intentionally deleted or cleared products before
+        const hasSavedProductsKey = localStorage.getItem(STORAGE_KEYS.PRODUCTS) !== null;
+        const hasDeletedHistory = Object.keys(state.deletedProductsMap || {}).length > 0;
+        if (!hasSavedProductsKey && !hasDeletedHistory && state.products.length === 0) {
+          state.products = [...DEFAULT_PRODUCTS];
           await pushAllToCloud();
         }
       }
@@ -1435,7 +1439,19 @@ async function pushAllToCloud() {
   if (state.settings.cloudProvider === 'firebase' && state.firestoreDb && state.firebaseModules) {
     const { doc, setDoc } = state.firebaseModules;
     for (const p of state.products) {
+      if (!p || !p.id || p.isDeleted) continue;
+      const delMs = Number(state.deletedProductsMap?.[p.id] || 0);
+      if (delMs > 0 && delMs >= Number(p.updatedAtMs || 0)) continue;
       await setDoc(doc(state.firestoreDb, 'takeit_products', p.id), p);
+    }
+    for (const [delId, delMs] of Object.entries(state.deletedProductsMap || {})) {
+      if (!delId || !delMs) continue;
+      await setDoc(doc(state.firestoreDb, 'takeit_products', delId), {
+        id: delId,
+        isDeleted: true,
+        deletedAtMs: Number(delMs),
+        updatedAtMs: Number(delMs)
+      }).catch(() => {});
     }
     for (const o of state.orders) {
       await setDoc(doc(state.firestoreDb, 'takeit_orders', o.id), o);
