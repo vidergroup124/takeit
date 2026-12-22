@@ -512,9 +512,19 @@ async function loadInitialData() {
     if (savedProducts) {
       const parsedProds = JSON.parse(savedProducts);
       if (Array.isArray(parsedProds)) {
+        const LEGACY_DEMO_IDS = new Set([
+          'PROD-PS5-PRO', 'PROD-PS5-SLIM', 'PROD-NSW-OLED', 'PROD-XBOX-SX',
+          'PROD-DISC-MHWILDS', 'PROD-DISC-ASTROBOT', 'PROD-DISC-WUKONG', 'PROD-DISC-ELDEN',
+          'PROD-DISC-ZELDA', 'PROD-DISC-MARIO-JAM', 'PROD-IT-DUALSENSE',
+          'PROD-IT-MONITOR-SOON', 'PROD-IT-GPU-SOON'
+        ]);
         let changed = false;
         state.products = parsedProds.filter((p) => {
           if (!p || !p.id || p.isDeleted) return false;
+          if (LEGACY_DEMO_IDS.has(p.id)) {
+            changed = true;
+            return false;
+          }
           const delMs = Number(state.deletedProductsMap[p.id] || 0);
           return !(delMs > 0 && delMs >= Number(p.updatedAtMs || 0));
         });
